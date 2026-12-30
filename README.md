@@ -2,26 +2,27 @@
 
 # BREACHCAM
 
-A real-time cooperative bodycam FPS that runs in your browser. Join a teammate, clear a dim compound and a haze-filled warehouse, and rescue the hostage.
+A real-time tactical bodycam FPS that runs in your browser — with a 3-level solo campaign, Team Deathmatch & Co-op Hostage Rescue multiplayer, AI operator bots, spatial audio, and an AAA tactical menu & HUD.
 
 **Built step by step with MiniMax-M4.** This project and its accompanying video are **sponsored by MiniMax**.
 
 ## ▶ Play online
 
-**[Play BREACHCAM now](https://tourist-formation-sentence-tested.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
+**[Play BREACHCAM now](https://tractor-operate-win-episodes.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
 
-The game assigns a callsign and connects automatically when the page loads. Click **PLAY NOW** to join a match immediately, or use **CREATE ROOM** and share the room code with other players.
+The game assigns a callsign and connects automatically when the page loads. Click **MULTIPLAYER** for Quick Match, open rooms, and one-tap `?room=CODE` invite links (with AI operator bots that backfill empty slots), or click **PLAY MISSIONS** for the 3-level solo campaign.
 
 This is a temporary Cloudflare quick-tunnel link and may change if the host restarts. You can always run the game locally using the instructions below.
 
 ## Features
 
-- **Bodycam look:** Three.js WebGL rendering, wide-angle lens distortion, film grain, flashlight shadows, PBR materials, haze, and a neutral green-gray color grade.
-- **Tactical co-op:** join a room by code, fight hostile AI soldiers, and secure the hostage with up to four operators.
-- **Multiplayer WebSocket server:** one Node.js/Express process serves the client, REST API, and WebSocket connection; the server validates shooting and broadcasts match state.
-- **SQLite stats and leaderboard:** persistent kills, deaths, accuracy, wins, rescues, and match history.
-- **Tripo 3D assets:** 18 generated PBR models, including rigged enemy soldiers, a SWAT operator, a civilian hostage, and warehouse props.
-- **Desktop and touch controls:** mouse and keyboard on desktop; virtual joystick, drag-to-look, fire, reload, and other touch controls on mobile.
+- **3 full tactical maps + Original Slice:** **Safehouse** (two-story brick raid house), **Warehouse** (industrial interior with catwalks and haze), and **Compound** (gravel yard with armored SUVs, military pickups, water tower, watchtower, and perimeter walls) — all with real multi-level physics and PBR materials.
+- **3-level Solo Campaign:** sequential objectives (clear hostiles → secure hostage → escort to extraction), mission timer, health pickups, S/A/B/C rank & XP/level persistence in SQLite, and smarter patrolling/cover/sound-investigating enemy AI.
+- **Multiplayer + AI Bots + Invite Links:** Team Deathmatch (first to 20) and Co-op Hostage Rescue with Quick Match, live players-online counter, open room browser, one-tap `?room=CODE` shareable invite links (with join-in-progress), overhead callsigns, live scoreboard, kill feed, and server-driven `[BOT]` operators that automatically backfill open slots and yield to humans.
+- **AAA Tactical UI & Bodycam HUD:** full-screen live 3D operator main menu backdrop, Operator Card with career stats & XP bar, self-hosted OFL typography (Bebas Neue, Barlow Condensed, Barlow, IBM Plex Mono), top compass with objective markers, hit/kill markers, directional damage arc, radio subtitle bar, and responsive mobile portrait & landscape layouts.
+- **Full Tactical Soundscape:** synthesized & spatialized WebAudio gunshots, reloads, footsteps, hit/kill confirmations, hostage radio comms, map ambient beds, and menu music, with persistent volume/mute settings.
+- **Bodycam look & Tripo 3D assets:** Three.js WebGL2 rendering, wide-angle lens distortion, film grain, flashlight shadows, PBR textures, and 24 optimized Tripo 3D models (operators, hostiles, hostage, vehicles, water tower, industrial & interior props).
+- **Desktop and touch controls:** mouse and keyboard on desktop; virtual joystick, drag-to-look, fire, reload, crouch, light, and rescue touch controls on mobile.
 
 ## Controls
 
@@ -34,6 +35,7 @@ This is a temporary Cloudflare quick-tunnel link and may change if the host rest
 | Reload | R | RELOAD |
 | Crouch / flashlight | C / F | CROUCH / LIGHT |
 | Secure hostage | E | RESCUE |
+| Scoreboard | Tab | SCORES |
 
 ## Run locally
 
@@ -63,27 +65,33 @@ Set `PORT` to change the server port or `BREACHCAM_DB` to use a different databa
 npm run typecheck
 npm run build
 npm run test:slice
+npm run test:maps
+npm run test:missions
+npm run test:multiplayer
 ```
 
-The slice test runs an end-to-end two-client match: lobby, synchronized movement, combat, hostage rescue, and database persistence.
+- `test:slice`: end-to-end two-client match, combat, hostage rescue, font/asset checks, and DB persistence.
+- `test:maps`: multi-level physics, colliders, nav graphs, and vehicle grounding across all maps.
+- `test:missions`: 3-level campaign objectives, ranks, XP persistence, and AI behavior.
+- `test:multiplayer`: Quick Match, room browser, invite links, TDM/Co-op bot backfill, and rematch flow.
 
 ### Project layout
 
 ```text
-src/       Browser client: rendering, input, game logic, audio, HUD
-server/    Express API, WebSocket sessions, simulation, SQLite
-shared/    Shared map, collision, and network protocol
-public/    Optimized textures, HDRI, and GLB models
-scripts/   Tests, asset fetching, Tripo generation, and optimization
+src/       Browser client: rendering, input, game logic, audio, AAA menu & HUD
+server/    Express API, WebSocket sessions, authoritative simulation, bot AI, SQLite
+shared/    Shared maps, collision, physics, menu shots, and network protocol
+public/    Optimized textures, HDRI, GLB models, map stills, audio, and OFL fonts
+scripts/   Tests, UI verification, asset fetching, Tripo generation, and hosting
 workflow/  MiniMax-M4 prompts, summaries, and run metrics
 recordings/ Terminal recordings of the MiniMax-M4 sessions
 ```
 
-## The 12-step MiniMax-M4 workflow
+## The 18-step MiniMax-M4 workflow
 
-Each stage followed the same loop: give MiniMax-M4 a prompt, let it implement and test the change, review the game, and feed visual feedback into the next prompt.
+Each stage followed the same loop: give MiniMax-M4 a prompt, let it implement and test the change, visually inspect and playtest the result, and feed feedback into the next prompt.
 
-| Step | What MiniMax-M4 did | Prompt |
+| Step | What MiniMax-M4 did | Prompt / Summary |
 |---|---|---|
 | 01 | Defined the game design brief | [01_prompt.md](workflow/01_prompt.md) |
 | 02 | Planned the client, server, and shared architecture (same session as step 01) | [Plan summary](workflow/02_plan_summary.md), [architecture](ARCHITECTURE_PLAN.md) |
@@ -97,8 +105,14 @@ Each stage followed the same loop: give MiniMax-M4 a prompt, let it implement an
 | 10 | Fixed excessive blur and the damage indicator; tuned color grade and warehouse haze | [10_grade_blur_hud_warehouse_prompt.md](workflow/10_grade_blur_hud_warehouse_prompt.md) |
 | 11 | Generated and evaluated a two-asset Tripo 3D pilot | [11_tripo_pilot_prompt.md](workflow/11_tripo_pilot_prompt.md) |
 | 12 | Generated, optimized, and placed the remaining Tripo characters and props | [12_tripo_full_batch_prompt.md](workflow/12_tripo_full_batch_prompt.md) |
+| 13 | Built 3 full multi-level maps (Safehouse, Warehouse, Compound) with shared physics | [13_maps_summary.md](workflow/13_maps_summary.md) |
+| 14 | Built the WebAudio tactical soundscape, radio comms, ambient beds, and menu music | [14_audio_summary.md](workflow/14_audio_summary.md) |
+| 15 | Upgraded Compound & interiors with 6 new Tripo hero props and Poly Haven PBR materials | [15_environment_summary.md](workflow/15_environment_summary.md) |
+| 16 | Built the 3-level solo campaign, sequential objectives, XP/rank DB, and smarter enemy AI | [16_missions_summary.md](workflow/16_missions_summary.md) |
+| 17 | Added prominent multiplayer browser, Quick Match, invite links, TDM/Co-op, and AI bots | [17_multiplayer_summary.md](workflow/17_multiplayer_summary.md) |
+| 18 | Redesigned all menus & HUD (live 3D operator backdrop, OFL fonts, compass, mobile UX) | [18_ui_summary.md](workflow/18_ui_summary.md) |
 
-The Tripo assets used **615 credits** in total. Optimization reduced the 18 models from **246.6 MB to 12.6 MB**; see [workflow/tripo_spend.json](workflow/tripo_spend.json). Playing the game requires no API keys. Generating new assets is optional and reads credentials from environment variables.
+The Tripo assets used **795 credits** in total across 24 models (615 credits in Steps 11–12 + 180 credits in Step 15); see [workflow/tripo_spend.json](workflow/tripo_spend.json) and [workflow/tripo_spend_maps.json](workflow/tripo_spend_maps.json). Playing the game requires no API keys. Generating new assets is optional and reads credentials from environment variables.
 
 ## Try MiniMax
 
@@ -109,6 +123,6 @@ The Tripo assets used **615 credits** in total. Optimization reduced the 18 mode
 
 ## Credits and licenses
 
-See **[CREDITS.md](CREDITS.md)** for full attribution: CC0 assets from Poly Haven, the SCAR-H and rigged FPS arms under CC-BY 3.0, the Three.js Soldier model, and models generated with Tripo 3D.
+See **[CREDITS.md](CREDITS.md)** for full attribution: CC0 assets from Poly Haven, the SCAR-H and rigged FPS arms under CC-BY 3.0, the Three.js Soldier model, self-hosted SIL OFL 1.1 fonts, and models generated with Tripo 3D.
 
 #MiniMax #MiniMaxM4
