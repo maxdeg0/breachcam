@@ -138,7 +138,9 @@ B.prop('shelf', -8.55, 1.9, 0.4, 1.4, 2.0);
 B.prop('floorlamp', -8.3, 5.2, 0.4, 0.4, 1.6);
 B.prop('plant', -1.95, 5.4, 0.5, 0.5, 1.2);
 // kitchen
-B.prop('counter', 8.45, 3.6, 0.7, 3.6, 0.9);
+B.prop('kitchen', 8.5, 3.6, 0.7, 2.0, 1.58, 0, { rot: 1 }); // kitchenette unit against the east wall (rot 1: doors face the room)
+B.prop('counter', 8.45, 2.2, 0.7, 0.8, 0.9);
+B.prop('counter', 8.45, 5.0, 0.7, 0.8, 0.9);
 B.prop('counter', 6.9, 1.45, 2.8, 0.7, 0.9);
 B.prop('stove', 8.45, 1.45, 0.7, 0.7, 0.9);
 B.prop('fridge', 2.15, 5.4, 0.8, 0.75, 1.9);
@@ -162,7 +164,7 @@ B.prop('crate', -0.3, -2.6, 0.8, 0.8, 0.8);
 B.prop('locker', 5.55, -3.5, 0.5, 1.2, 1.9, 0, { color: 0x4b5560 });
 B.prop('crate', 3.6, -4.2, 0.9, 0.9, 0.9);
 // master bedroom (upper)
-B.prop('bed', -7.6, 2.2, 1.7, 2.1, 0.5, F2);
+B.prop('bedroomset', -7.45, 2.2, 1.51, 2.1, 1.55, F2); // bunk bed in the master bedroom
 B.prop('cabinet', -3.45, 2.2, 0.6, 1.6, 2.0, F2);
 B.prop('desk', -5.25, 5.45, 1.4, 0.7, 1.15, F2);
 B.prop('chair', -5.5, 3.6, 0.5, 0.5, 0.9, F2);

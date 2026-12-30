@@ -6,7 +6,11 @@
 //           npm run test:maps -- --static  (skip the server round-trip)
 import { groundAt, moveCharacter, resolveCircle, segmentBlocked, STEP_H, type Body } from '../shared/collision.js';
 import { HOSTAGE, PLAYER } from '../shared/constants.js';
-import { MAPS, type MapDef } from '../shared/map.js';
+import { surfaceAt } from '../shared/audio/scenes.js';
+import { MAPS, type MapDef, type PropKind } from '../shared/map.js';
+import { VEHICLE_MODELS } from '../shared/mapkit.js';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { Vec3 } from '../shared/math.js';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
@@ -159,6 +163,77 @@ for (const [id, map] of Object.entries(MAPS)) {
   if (only && only !== id) continue;
   checkMap(map);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Step 15: the Compound upgrade. The real models, their collision boxes and the dressing must agree
+// with the map data (and the files must be there), so a vehicle can never be drawn at the wrong size.
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+
+/** Bounding box of the first primitive of a GLB, read from its JSON chunk (no glTF loader needed). */
+function glbBounds(file: string): { min: number[]; max: number[] } | null {
+  if (!existsSync(file)) return null;
+  const buf = readFileSync(file);
+  if (buf.readUInt32LE(0) !== 0x46546c67) return null;
+  const json = JSON.parse(buf.subarray(20, 20 + buf.readUInt32LE(12)).toString('utf8')) as { meshes: { primitives: { attributes: { POSITION: number } }[] }[]; accessors: { min: number[]; max: number[] }[] };
+  const acc = json.accessors[json.meshes[0]!.primitives[0]!.attributes.POSITION]!;
+  return { min: acc.min, max: acc.max };
+}
+
+function checkCompoundUpgrade(): void {
+  console.log('\ncompound upgrade (step 15)');
+  const map = MAPS.compound!;
+  // vehicles: the table the renderer and the map builder share is measured from the model files
+  for (const [kind, spec] of Object.entries(VEHICLE_MODELS)) {
+    const b = glbBounds(join(ROOT, 'public/assets/models/tripo', `${spec.file}.glb`));
+    const size = b ? b.max.map((v, i) => v - b.min[i]!) : null;
+    check(`${kind}: model file is present`, !!size, b ? '' : `public/assets/models/tripo/${spec.file}.glb`);
+    if (!size) continue;
+    check(
+      `${kind}: model is unit length along X with the proportions the collision box is derived from`,
+      Math.abs(size[0]! - 1) < 0.01 && Math.abs(size[1]! - spec.height) < 0.02 && Math.abs(size[2]! - spec.width) < 0.02,
+      `model ${size.map((v) => v.toFixed(2)).join(' x ')}, table 1 x ${spec.height} x ${spec.width}`,
+    );
+  }
+  const procedural = new Set(['sedan', 'pickup', 'van', 'truck', 'suv']);
+  const vehicles = map.props.filter((p) => procedural.has(p.kind) || p.kind in VEHICLE_MODELS);
+  check('compound: every vehicle is a real model (no boxy procedural vehicles left)', vehicles.length >= 6 && vehicles.every((p) => p.kind in VEHICLE_MODELS), `${vehicles.length} vehicles: ${[...new Set(vehicles.map((p) => p.kind))].join(', ')}`);
+  const fits = vehicles.every((p) => {
+    const spec = VEHICLE_MODELS[p.kind as keyof typeof VEHICLE_MODELS];
+    const alongX = (p.rot ?? 0) % 2 === 1;
+    const long = alongX ? p.w : p.d;
+    const short = alongX ? p.d : p.w;
+    return Math.abs(long - spec.length) < 0.02 && Math.abs(short - spec.length * spec.width) < 0.02 && Math.abs(p.h - spec.length * spec.height) < 0.02 && (p.y0 ?? 0) === 0;
+  });
+  check('compound: each vehicle collider matches its model at the drawn length (long side along the vehicle, on the ground)', fits);
+  // ground: gravel yard and road, hard floors indoors
+  const at = (x: number, z: number): string => surfaceAt(map, x, 0, z, 'gravel');
+  check('compound: yard, road and apron are gravel underfoot, building floors are concrete', at(-15, 0) === 'gravel' && at(0, 5) === 'gravel' && at(0, -17) === 'gravel' && at(-16, -17) === 'concrete' && at(16, -16) === 'concrete', `${at(-15, 0)}/${at(0, 5)}/${at(0, -17)}/${at(-16, -17)}/${at(16, -16)}`);
+  // dressing
+  const decor = (kind: string): number => map.decor.filter((d) => d.kind === kind).length;
+  const mats = new Set<string>();
+  for (const b of map.boxes) mats.add(b.mat);
+  check('compound: real surfaces are used (brick, precast, iron, asphalt, gravel)', ['brickwall', 'precast', 'roadasphalt', 'gravel', 'iron'].every((m) => mats.has(m)));
+  check('compound: ground decals, posters, razor wire, skyline and a boom gate are placed', decor('decal') >= 40 && decor('poster') >= 10 && decor('wire') >= 4 && decor('skyline') === 1 && decor('boom') === 1, `${decor('decal')} decals, ${decor('poster')} posters, ${decor('wire')} wire runs`);
+  check('compound: curbs line the road', map.boxes.filter((b) => b.tag === 'block' && b.mat === 'precast' && Math.abs(b.max[1] - 0.15) < 1e-6).length >= 4);
+  const kinds = new Set<PropKind>(map.props.map((p) => p.kind));
+  const clutter: PropKind[] = ['tyre', 'trashbag', 'utilitybox', 'propane', 'shrub', 'steelbarrel'];
+  check('compound: water tower landmark and the scanned clutter are placed', kinds.has('watertower') && clutter.every((k) => kinds.has(k)));
+  // files
+  const files = [
+    ...Object.values(VEHICLE_MODELS).map((v) => `public/assets/models/tripo/${v.file}.glb`),
+    ...['water_tower', 'industrial_lathe', 'apartment_kitchen', 'bedroom_set'].map((n) => `public/assets/models/tripo/${n}.glb`),
+    ...['old_tyre', 'trashbag', 'utility_box_01', 'propane_tank', 'shrub_sorrel_01', 'barrel_03'].map((n) => `public/assets/models/${n}/${n}.gltf`),
+    ...['worn_brick_wall', 'precast_concrete_wall', 'worn_asphalt', 'gravel_ground_01', 'rusty_corrugated_iron'].map((n) => `public/assets/textures/${n}/diff.jpg`),
+    'workflow/tripo_spend_maps.json',
+  ];
+  const missing = files.filter((f) => !existsSync(join(ROOT, f)));
+  check(`compound: all ${files.length} new asset files are in the project`, missing.length === 0, missing.join(', '));
+  // hero props in the other maps
+  const has = (id: string, kind: PropKind): boolean => MAPS[id]!.props.some((p) => p.kind === kind);
+  check('hero props: lathe in the warehouse, kitchen and bedroom set in the safehouse', has('warehouse', 'lathe') && has('safehouse', 'kitchen') && has('safehouse', 'bedroomset'));
+}
+
+if (!only || only === 'compound') checkCompoundUpgrade();
 
 // ---------------------------------------------------------------------------------------------
 // Server round-trip: rooms carry the selected map, both clients are told the same map, and the

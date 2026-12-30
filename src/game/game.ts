@@ -15,7 +15,7 @@ import { buildLevel, makeMaterials, type Level } from '../render/level';
 import { BodycamPass } from '../render/post';
 import { Viewmodel } from '../render/rifle';
 import { loadHDRI } from '../render/assets';
-import { applyRealSet, loadRealTextures, makeTextures, radialTexture, tintedAlbedo, type TexId } from '../render/textures';
+import { applyRealSet, loadRealTextures, makeTextures, radialTexture, textureIdsOf, tintedAlbedo, type TexId } from '../render/textures';
 import type { Hud } from '../ui/hud';
 
 interface Actor {
@@ -257,7 +257,8 @@ export class Game {
    * missing the procedural surfaces stay, so the first frame is never black and nothing blocks start-up.
    */
   private loadRealAssets(mats: Record<string, THREE.Material>): void {
-    void loadRealTextures().then((sets) => {
+    // only the scanned sets this map's surfaces use are downloaded (cached for the session)
+    void loadRealTextures(textureIdsOf(this.map)).then((sets) => {
       for (const [id, set] of Object.entries(sets) as [TexId, NonNullable<(typeof sets)[TexId]>][]) {
         const mat = mats[id];
         if (!mat) continue;
@@ -322,6 +323,7 @@ export class Game {
     this.level.dispose();
     this.level = buildLevel(def, this.mats, { isTouch: this.input.isTouch });
     this.scene.add(this.level.group);
+    this.loadRealAssets(this.mats);
     this.applyTheme();
     this.fx.clear();
     const sp = def.spawns[0]!;

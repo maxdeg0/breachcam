@@ -16,29 +16,61 @@ void main() {
 const SKY_FRAG = /* glsl */ `
 uniform vec3 uTop;
 uniform vec3 uHorizon;
+uniform vec3 uGlow;
 uniform vec3 uMoonDir;
 uniform vec3 uMoonColor;
+uniform float uClouds;
 varying vec3 vDir;
 float hash(vec3 p) {
   p = fract(p * 0.3183099 + 0.1);
   p *= 17.0;
   return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
 }
+float noise(vec3 p) {
+  vec3 i = floor(p);
+  vec3 f = fract(p);
+  f = f * f * (3.0 - 2.0 * f);
+  return mix(
+    mix(mix(hash(i), hash(i + vec3(1.0, 0.0, 0.0)), f.x), mix(hash(i + vec3(0.0, 1.0, 0.0)), hash(i + vec3(1.0, 1.0, 0.0)), f.x), f.y),
+    mix(mix(hash(i + vec3(0.0, 0.0, 1.0)), hash(i + vec3(1.0, 0.0, 1.0)), f.x), mix(hash(i + vec3(0.0, 1.0, 1.0)), hash(i + vec3(1.0, 1.0, 1.0)), f.x), f.y),
+    f.z);
+}
+float fbm(vec3 p) {
+  float a = 0.5;
+  float s = 0.0;
+  for (int i = 0; i < 4; i++) {
+    s += a * noise(p);
+    p = p * 2.03 + 7.1;
+    a *= 0.5;
+  }
+  return s;
+}
 void main() {
   vec3 d = normalize(vDir);
   float h = clamp(d.y, 0.0, 1.0);
   vec3 col = mix(uHorizon, uTop, pow(h, 0.5));
-  // stars: one candidate per cell of a fine 3D grid, only above the horizon
-  vec3 q = d * 150.0;
-  vec3 g = floor(q);
-  float s = hash(g);
-  float star = step(0.9925, s) * smoothstep(0.4, 0.0, length(fract(q) - 0.5)) * smoothstep(0.03, 0.3, d.y);
-  col += vec3(0.75, 0.82, 1.0) * star * (0.35 + 0.65 * hash(g + 7.0));
+  col += uGlow * exp(-h * 7.0); // lit town beyond the walls
   // moon: hard disc with a soft halo
   float m = max(dot(d, uMoonDir), 0.0);
   float disc = smoothstep(0.99935, 0.99965, m);
   float halo = pow(m, 260.0) * 0.45 + pow(m, 24.0) * 0.07;
-  col += uMoonColor * (disc * 1.5 + halo);
+  // broken cloud: a flat layer overhead, lit by the moon where it passes near it
+  float cover = 0.0;
+  if (uClouds > 0.0 && d.y > 0.0) {
+    vec2 uv = d.xz / (d.y + 0.22);
+    float n = fbm(vec3(uv * 1.15 + vec2(3.1, 1.7), 0.6));
+    cover = smoothstep(0.52 - 0.16 * uClouds, 0.78, n) * smoothstep(0.02, 0.3, d.y) * min(1.0, uClouds * 1.5);
+    float lit = 0.05 + 0.5 * pow(m, 5.0) + 0.12 * pow(m, 1.5);
+    vec3 cloud = uHorizon * 0.75 + uMoonColor * lit * (0.35 + 0.65 * smoothstep(0.5, 0.95, n));
+    col = mix(col, cloud, cover * 0.85);
+  }
+  // stars: one candidate per cell of a fine 3D grid, only above the horizon and only through the gaps
+  vec3 q = d * 150.0;
+  vec3 g = floor(q);
+  float s = hash(g);
+  float star = step(0.9925, s) * smoothstep(0.4, 0.0, length(fract(q) - 0.5)) * smoothstep(0.03, 0.3, d.y);
+  col += vec3(0.75, 0.82, 1.0) * star * (0.35 + 0.65 * hash(g + 7.0)) * (1.0 - cover);
+  col += uMoonColor * (disc * 1.5 * (1.0 - 0.7 * cover) + halo);
   gl_FragColor = vec4(col, 1.0);
 }`;
 
@@ -49,8 +81,10 @@ export function buildSky(theme: MapTheme): { mesh: THREE.Mesh; dispose(): void }
     vertexShader: SKY_VERT,
     fragmentShader: SKY_FRAG,
     uniforms: {
-      uTop: { value: new THREE.Color(0x03060d) },
-      uHorizon: { value: new THREE.Color(theme.fogColor) },
+      uTop: { value: new THREE.Color(theme.skyTop ?? 0x03060d) },
+      uHorizon: { value: new THREE.Color(theme.skyHorizon ?? theme.fogColor) },
+      uGlow: { value: new THREE.Color(theme.skyGlow ?? 0x000000) },
+      uClouds: { value: theme.clouds ?? 0 },
       uMoonDir: { value: new THREE.Vector3(moon[0], moon[1], moon[2]).normalize() },
       uMoonColor: { value: new THREE.Color(theme.moon?.color ?? 0x9fb8ff) },
     },

@@ -1,0 +1,53 @@
+{
+  "budget": 300,
+  "starting_balance": 385,
+  "assets": [
+    {
+      "name": "military_pickup",
+      "status": "success",
+      "credits_before": 385
+    },
+    {
+      "name": "industrial_lathe",
+      "status": "success",
+      "credits_before": 355
+    },
+    {
+      "name": "apartment_kitchen",
+      "status": "success",
+      "credits_before": 355
+    },
+    {
+      "name": "armored_suv",
+      "status": "success",
+      "credits_before": 355
+    },
+    {
+      "name": "water_tower",
+      "status": "success",
+      "credits_before": 355
+    },
+    {
+      "name": "bedroom_set",
+      "status": "success",
+      "credits_before": 355
+    }
+  ],
+  "checks": [
+    {
+      "label": "initial",
+      "balance": 385
+    },
+    {
+      "label": "after military_pickup",
+      "balance": 355,
+      "frozen": 0
+    },
+    {
+      "label": "after industrial_lathe,apartment_kitchen,armored_suv,water_tower,bedroom_set",
+      "balance": 205,
+      "frozen": 0
+    }
+  ],
+  "ending_balance": 205
+}

@@ -6,7 +6,7 @@ import { boxGeo, cylGeo, cylXGeo } from './geo';
 
 type Add = (key: string, g: THREE.BufferGeometry) => void;
 
-const NEW_KINDS = new Set(['fridge', 'stove', 'tub', 'washer', 'safe', 'serverrack', 'tv', 'floorlamp', 'plant', 'locker', 'bunk', 'dumpster', 'tires', 'acunit', 'cone', 'tank', 'floodlight', 'sedan', 'pickup', 'van', 'truck', 'suv']);
+const NEW_KINDS = new Set(['fridge', 'stove', 'tub', 'washer', 'safe', 'serverrack', 'tv', 'floorlamp', 'plant', 'locker', 'bunk', 'dumpster', 'tires', 'acunit', 'cone', 'tank', 'floodlight', 'sedan', 'pickup', 'van', 'truck', 'suv', 'milpickup', 'armoredsuv']);
 
 export function isNewPropKind(kind: string): boolean {
   return NEW_KINDS.has(kind);
@@ -193,8 +193,9 @@ export function newPropGeos(p: PropDef, add: Add): void {
       break;
     }
     case 'sedan':
-    case 'suv': {
-      const suv = p.kind === 'suv';
+    case 'suv':
+    case 'armoredsuv': {
+      const suv = p.kind !== 'sedan';
       const wr = suv ? 0.38 : 0.33;
       const bodyH = suv ? 0.72 : 0.56;
       const cabinH = H - wr - bodyH - 0.06;
@@ -216,7 +217,8 @@ export function newPropGeos(p: PropDef, add: Add): void {
       box('black', W * 0.5, 0.14, 0.03, 0, wr + bodyH * 0.38, f + 0.005); // grille
       break;
     }
-    case 'pickup': {
+    case 'pickup':
+    case 'milpickup': {
       const wr = 0.4;
       const bodyH = 0.62;
       box(paint, W, bodyH, D, 0, wr + bodyH / 2, 0);

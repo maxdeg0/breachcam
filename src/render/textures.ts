@@ -1,6 +1,7 @@
 // Procedural surface textures (albedo + normal + roughness), generated on canvases at boot.
 // Everything tiles, is seeded (identical on every client) and uses no image assets.
 import * as THREE from 'three';
+import type { MapDef } from '../../shared/map';
 import { mulberry32 } from '../../shared/math';
 import { ASSET_BASE } from './assets';
 
@@ -9,11 +10,54 @@ export interface TexSet {
   normalMap: THREE.Texture;
   roughnessMap: THREE.Texture;
 }
-export type TexId = 'tile' | 'plaster' | 'ceil' | 'concrete' | 'wood' | 'boards' | 'carpet' | 'crate' | 'metal' | 'corrugated' | 'brick' | 'asphalt' | 'dirt' | 'grate' | 'fence';
+export type TexId =
+  | 'tile'
+  | 'plaster'
+  | 'ceil'
+  | 'concrete'
+  | 'wood'
+  | 'boards'
+  | 'carpet'
+  | 'crate'
+  | 'metal'
+  | 'corrugated'
+  | 'brick'
+  | 'asphalt'
+  | 'dirt'
+  | 'grate'
+  | 'fence'
+  // Compound surfaces: procedural stand-ins until the Poly Haven sets arrive
+  | 'brickwall'
+  | 'precast'
+  | 'roadasphalt'
+  | 'gravel'
+  | 'iron';
 export type Textures = Record<TexId, TexSet>;
 
 /** World size (metres) covered by one repeat of each texture. */
-export const TEX_WORLD: Record<TexId, number> = { tile: 1.6, plaster: 3, ceil: 3, concrete: 3, wood: 1.2, boards: 2.4, carpet: 2, crate: 1, metal: 1, corrugated: 2.4, brick: 1.6, asphalt: 3, dirt: 3, grate: 0.6, fence: 1.2 };
+export const TEX_WORLD: Record<TexId, number> = {
+  tile: 1.6,
+  plaster: 3,
+  ceil: 3,
+  concrete: 3,
+  wood: 1.2,
+  boards: 2.4,
+  carpet: 2,
+  crate: 1,
+  metal: 1,
+  corrugated: 2.4,
+  brick: 1.6,
+  asphalt: 3,
+  dirt: 3,
+  grate: 0.6,
+  fence: 1.2,
+  // real-world size of the scans (Poly Haven lists the dimensions of each set)
+  brickwall: 2,
+  precast: 1.6,
+  roadasphalt: 2,
+  gravel: 3,
+  iron: 2,
+};
 
 function valueNoise(n: number, cx: number, cy: number, seed: number): Float32Array {
   const r = mulberry32(seed);
@@ -595,7 +639,7 @@ function fence(n: number): TexSet {
 }
 
 export function makeTextures(): Textures {
-  return {
+  const out = {
     tile: tile(512),
     plaster: plaster(512),
     ceil: ceil(512),
@@ -612,6 +656,8 @@ export function makeTextures(): Textures {
     grate: grate(256),
     fence: fence(256),
   };
+  // the Compound surfaces share the procedural sets until their own scans load (no extra boot cost)
+  return { ...out, brickwall: out.brick, precast: out.concrete, roadasphalt: out.asphalt, gravel: out.dirt, iron: out.corrugated };
 }
 
 /** Radial sprite used for bullet holes, muzzle flashes and dust motes. */
@@ -640,6 +686,11 @@ export const REAL_TEXTURE_SLUGS: Partial<Record<TexId, string>> = {
   crate: 'black_painted_planks',
   boards: 'black_painted_planks',
   metal: 'metal_plate',
+  brickwall: 'worn_brick_wall',
+  precast: 'precast_concrete_wall',
+  roadasphalt: 'worn_asphalt',
+  gravel: 'gravel_ground_01',
+  iron: 'rusty_corrugated_iron',
 };
 
 export interface RealSet {
@@ -651,31 +702,73 @@ export interface RealSet {
   arm: THREE.Texture;
 }
 
-export async function loadRealTextures(onProgress?: (done: number, total: number) => void): Promise<Partial<Record<TexId, RealSet>>> {
-  const loader = new THREE.TextureLoader();
-  const slugs = [...new Set(Object.values(REAL_TEXTURE_SLUGS))];
-  const sets = new Map<string, RealSet>();
-  let done = 0;
-  await Promise.all(
-    slugs.map(async (slug) => {
-      const base = `${ASSET_BASE}textures/${slug}/`;
-      try {
-        const [map, normalMap, arm] = await Promise.all([loader.loadAsync(`${base}diff.jpg`), loader.loadAsync(`${base}nor.jpg`), loader.loadAsync(`${base}arm.jpg`)]);
+const realSets = new Map<string, Promise<RealSet | null>>();
+let realLoader: THREE.TextureLoader | null = null;
+
+/** Load one scanned set (cached for the session); null when a file is missing. */
+function loadRealSet(slug: string): Promise<RealSet | null> {
+  let p = realSets.get(slug);
+  if (!p) {
+    realLoader ??= new THREE.TextureLoader();
+    const loader = realLoader;
+    const base = `${ASSET_BASE}textures/${slug}/`;
+    p = Promise.all([loader.loadAsync(`${base}diff.jpg`), loader.loadAsync(`${base}nor.jpg`), loader.loadAsync(`${base}arm.jpg`)])
+      .then(([map, normalMap, arm]) => {
         map.colorSpace = THREE.SRGBColorSpace;
         for (const t of [map, normalMap, arm]) {
           t.wrapS = t.wrapT = THREE.RepeatWrapping;
           t.anisotropy = 8;
         }
-        sets.set(slug, { map, normalMap, arm });
-      } catch (err) {
+        return { map, normalMap, arm };
+      })
+      .catch((err: unknown) => {
         console.warn(`[assets] texture set ${slug} unavailable, keeping procedural fallback`, err);
-      }
+        return null;
+      });
+    realSets.set(slug, p);
+  }
+  return p;
+}
+
+/** Texture ids a map's surfaces actually use (so a map only downloads the sets it shows). */
+export function textureIdsOf(map: MapDef): TexId[] {
+  const ids = new Set<TexId>();
+  const add = (m: string | undefined): void => {
+    if (m && Object.prototype.hasOwnProperty.call(TEX_WORLD, m)) ids.add(m as TexId);
+  };
+  for (const b of map.boxes) {
+    add(b.mat);
+    add(b.matNeg);
+    add(b.matTop);
+    add(b.matBottom);
+    add(b.wainscot);
+    add(b.wainscotNeg);
+  }
+  for (const d of map.decor) {
+    if (d.kind === 'vboxes') for (const v of d.boxes) add(v.mat);
+    else if (d.kind === 'finish') {
+      add(d.floor);
+      add(d.ceil);
+    }
+  }
+  return [...ids];
+}
+
+/** Load the real sets for the given texture ids (the whole library when omitted). */
+export async function loadRealTextures(ids?: TexId[], onProgress?: (done: number, total: number) => void): Promise<Partial<Record<TexId, RealSet>>> {
+  const wanted = (ids ?? (Object.keys(REAL_TEXTURE_SLUGS) as TexId[])).filter((id) => REAL_TEXTURE_SLUGS[id]);
+  const slugs = [...new Set(wanted.map((id) => REAL_TEXTURE_SLUGS[id]!))];
+  let done = 0;
+  const sets = new Map<string, RealSet | null>();
+  await Promise.all(
+    slugs.map(async (slug) => {
+      sets.set(slug, await loadRealSet(slug));
       onProgress?.(++done, slugs.length);
     }),
   );
   const out: Partial<Record<TexId, RealSet>> = {};
-  for (const [id, slug] of Object.entries(REAL_TEXTURE_SLUGS) as [TexId, string][]) {
-    const set = sets.get(slug);
+  for (const id of wanted) {
+    const set = sets.get(REAL_TEXTURE_SLUGS[id]!);
     if (set) out[id] = set;
   }
   return out;

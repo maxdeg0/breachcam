@@ -30,7 +30,15 @@ export type MatId =
   | 'rail'
   | 'fence'
   | 'plank'
-  | 'stone';
+  | 'stone'
+  // real Poly Haven sets used by the upgraded Compound (see src/render/textures.ts)
+  | 'brickwall'
+  | 'precast'
+  | 'roadasphalt'
+  | 'gravel'
+  | 'iron'
+  /** Painted yellow/black hazard stripes (gate posts, boom housing). */
+  | 'hazard';
 
 /** What a box is, so the renderer knows which faces can never be seen. */
 export type BoxTag = 'wall' | 'floor' | 'slab' | 'roof' | 'stair' | 'rail' | 'block';
@@ -126,7 +134,20 @@ export type PropKind =
   | 'pickup'
   | 'van'
   | 'truck'
-  | 'suv';
+  | 'suv'
+  // real models (rendered from public/assets/models; a plain stand-in until the model has loaded)
+  | 'milpickup'
+  | 'armoredsuv'
+  | 'watertower'
+  | 'lathe'
+  | 'kitchen'
+  | 'bedroomset'
+  | 'tyre'
+  | 'trashbag'
+  | 'utilitybox'
+  | 'propane'
+  | 'shrub'
+  | 'steelbarrel';
 
 export interface PropDef {
   kind: PropKind;
@@ -144,7 +165,7 @@ export interface PropDef {
   solid?: boolean;
 }
 
-export type LightKind = 'ceil' | 'bulb' | 'accent' | 'highbay' | 'street' | 'none';
+export type LightKind = 'ceil' | 'bulb' | 'accent' | 'highbay' | 'street' | 'wall' | 'none';
 
 export interface LightDef {
   pos: Vec3;
@@ -157,7 +178,7 @@ export interface LightDef {
   kind?: LightKind;
   /** High-bay lamps hang from this height on rods. */
   hang?: number;
-  /** Street lamps: unit direction (x, z) of the arm the head hangs from. */
+  /** Street lamps: unit direction (x, z) of the arm the head hangs from. Wall lamps: unit normal pointing away from the wall. */
   dir?: [number, number];
 }
 
@@ -199,7 +220,41 @@ export type DecorDef =
   | { kind: 'bush'; x: number; z: number; s: number; y?: number }
   | { kind: 'antenna'; x: number; y: number; z: number; h: number }
   | { kind: 'glow'; x: number; y: number; z: number; r: number; color: number }
-  | { kind: 'spot'; x: number; y: number; z: number; yaw0: number; yaw1: number; speed: number; phase: number; pitch?: number };
+  | { kind: 'spot'; x: number; y: number; z: number; yaw0: number; yaw1: number; speed: number; phase: number; pitch?: number }
+  /** Flat ground marking / stain (a sprite from the decal atlas). `w` runs along local X, `d` along local Z. */
+  | { kind: 'decal'; sprite: DecalSprite; x: number; z: number; w: number; d: number; rot?: number; y?: number }
+  /** Printed notice on a wall (a cell of the poster atlas). */
+  | { kind: 'poster'; art: PosterArt; x: number; y: number; z: number; axis: 'x' | 'z'; face: 1 | -1; w: number; h: number }
+  /** Vertical drain pipe / conduit on a wall face, with brackets. */
+  | { kind: 'vpipe'; x: number; z: number; y0: number; y1: number; r: number; axis: 'x' | 'z'; face: 1 | -1 }
+  /** Trees and dark buildings beyond the perimeter (drawn as silhouettes against the sky). */
+  | { kind: 'skyline'; seed: number; trees: number; blocks: number; keepOut?: [number, number, number][] }
+  /** Rising-arm vehicle barrier: the arm lies along `yaw` (0 = +X) when lowered and is raised by `raise` radians. */
+  | { kind: 'boom'; x: number; z: number; yaw: number; len: number; raise: number };
+
+/** Sprites in the ground decal atlas (src/render/decals.ts). */
+export type DecalSprite =
+  | 'dash'
+  | 'edge'
+  | 'bay'
+  | 'stop'
+  | 'arrow'
+  | 'hatch'
+  | 'crossing'
+  | 'tracks'
+  | 'crack1'
+  | 'crack2'
+  | 'oil1'
+  | 'oil2'
+  | 'puddle1'
+  | 'puddle2'
+  | 'manhole'
+  | 'drain'
+  | 'dirt1'
+  | 'dirt2';
+
+/** Designs in the wall poster atlas (src/render/posters.ts). */
+export type PosterArt = 'restricted' | 'notice' | 'speed' | 'nosmoking' | 'hardhat' | 'gate' | 'keepclear' | 'curfew';
 
 export interface MapTheme {
   /** Draw the night sky dome (stars + moon). */
@@ -215,6 +270,13 @@ export interface MapTheme {
   far: number;
   /** Exposure multiplier applied on top of the bodycam auto-exposure. */
   exposure: number;
+  /** Sky dome colours (default: near-black zenith, the fog colour at the horizon). */
+  skyTop?: number;
+  skyHorizon?: number;
+  /** 0..1 amount of moonlit cloud in the sky. */
+  clouds?: number;
+  /** Colour of the low glow along the horizon (a lit town beyond the walls). */
+  skyGlow?: number;
 }
 
 export interface MapBounds {

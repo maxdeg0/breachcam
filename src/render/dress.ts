@@ -3,8 +3,10 @@ import * as THREE from 'three';
 import type { DecorDef } from '../../shared/map';
 import { mulberry32, type Vec3 } from '../../shared/math';
 import { addFixture, emitBox, type BuildCtx } from './build';
+import { decalGroup, decalTexture, decalUV, type DecalGroup } from './decals';
 import { buildSearchlight } from './env';
 import { barGeo, boxGeo, cylGeo, pipeGeo } from './geo';
+import { posterTexture, posterUV } from './posters';
 
 /** Soft, cloudy alpha for the haze layers. */
 function hazeTexture(): THREE.CanvasTexture {
@@ -78,6 +80,13 @@ export function applyDecor(ctx: BuildCtx): void {
   const poolPos: number[] = [];
   const poolUv: number[] = [];
   const poolIdx: number[] = [];
+  // ground decals: one buffer per material (matt paint / stains, wet puddles, metal covers)
+  const decals: Record<DecalGroup, { pos: number[]; nor: number[]; uv: number[]; idx: number[] }> = {
+    matt: { pos: [], nor: [], uv: [], idx: [] },
+    wet: { pos: [], nor: [], uv: [], idx: [] },
+    metal: { pos: [], nor: [], uv: [], idx: [] },
+  };
+  const posters: { pos: number[]; nor: number[]; uv: number[]; idx: number[] } = { pos: [], nor: [], uv: [], idx: [] };
   const moon = map.theme.moon;
   const L: Vec3 | null = moon ? (() => {
     const n = Math.hypot(moon.dir[0], moon.dir[1], moon.dir[2]);
@@ -279,18 +288,35 @@ export function applyDecor(ctx: BuildCtx): void {
         break;
       }
       case 'wire': {
+        // razor wire: a concertina coil along the wall top, between Y-shaped arms carrying barbed strands
         const alongX = Math.abs(d.x1 - d.x0) >= Math.abs(d.z1 - d.z0);
         const len = Math.hypot(d.x1 - d.x0, d.z1 - d.z0);
+        const px = alongX ? 0 : 1;
+        const pz = alongX ? 1 : 0;
         const n = Math.floor(len / 0.45);
         for (let i = 0; i <= n; i++) {
           const k = n ? i / n : 0;
-          const g = new THREE.TorusGeometry(0.2, 0.012, 3, 7);
+          const g = new THREE.TorusGeometry(0.2, 0.016, 3, 7);
           if (alongX) g.rotateY(Math.PI / 2);
           g.rotateZ(i * 0.9);
           g.translate(d.x0 + (d.x1 - d.x0) * k, d.y + 0.2, d.z0 + (d.z1 - d.z0) * k);
           addGeo('metal', g);
         }
-        addGeo('metal', barGeo('metal', [d.x0, d.y + 0.2, d.z0], [d.x1, d.y + 0.2, d.z1], 0.02));
+        const arms = Math.max(1, Math.round(len / 3.2));
+        for (let i = 0; i <= arms; i++) {
+          const k = i / arms;
+          const ax = d.x0 + (d.x1 - d.x0) * k;
+          const az = d.z0 + (d.z1 - d.z0) * k;
+          for (const sgn of [-1, 1]) addGeo('metal', barGeo('metal', [ax, d.y - 0.02, az], [ax + px * sgn * 0.34, d.y + 0.56, az + pz * sgn * 0.34], 0.04));
+          addGeo('metal', boxGeo('metal', alongX ? 0.08 : 0.3, 0.03, alongX ? 0.3 : 0.08, ax, d.y + 0.015, az)); // foot plate
+        }
+        for (const sgn of [-1, 1]) {
+          for (const [h, off] of [[0.3, 0.19], [0.54, 0.33]] as const) {
+            const ox = px * sgn * off;
+            const oz = pz * sgn * off;
+            addGeo('metal', barGeo('metal', [d.x0 + ox, d.y + h, d.z0 + oz], [d.x1 + ox, d.y + h, d.z1 + oz], 0.014));
+          }
+        }
         break;
       }
       case 'exfil': {
@@ -326,16 +352,170 @@ export function applyDecor(ctx: BuildCtx): void {
       case 'glow':
         flat('glow', d.x, d.y + 0.03, d.z, d.r * 2, d.r * 2, d.color, 0.3);
         break;
-      case 'spot': {
-        const s = buildSearchlight(d, map, ctx.glowTex);
-        group.add(s.group);
-        owned.push(s);
-        ctx.spinners.push({ update: (time) => s.update(time) });
+      case 'decal': {
+        const g = decals[decalGroup(d.sprite)];
+        const [u0, v0, u1, v1] = decalUV(d.sprite);
+        const y = (d.y ?? 0) + 0.012;
+        const c = Math.cos(d.rot ?? 0);
+        const sn = Math.sin(d.rot ?? 0);
+        const base = g.pos.length / 3;
+        // corners in the order that faces up: (-w/2,-d/2) (-w/2,+d/2) (+w/2,+d/2) (+w/2,-d/2); the sprite's top edge is toward -Z
+        for (const [sx, sz, u, v] of [[-1, -1, u0, v1], [-1, 1, u0, v0], [1, 1, u1, v0], [1, -1, u1, v1]] as const) {
+          const lx = (sx * d.w) / 2;
+          const lz = (sz * d.d) / 2;
+          g.pos.push(d.x + lx * c + lz * sn, y, d.z - lx * sn + lz * c);
+          g.nor.push(0, 1, 0);
+          g.uv.push(u, v);
+        }
+        g.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        break;
+      }
+      case 'poster': {
+        const [u0, v0, u1, v1] = posterUV(d.art);
+        const off = 0.016 * d.face;
+        const base = posters.pos.length / 3;
+        const hw = d.w / 2;
+        const hh = d.h / 2;
+        // bottom-left, bottom-right, top-right, top-left as seen from the side the poster faces
+        const pts: [number, number][] = d.axis === 'x' ? (d.face > 0 ? [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]] : [[hw, -hh], [-hw, -hh], [-hw, hh], [hw, hh]]) : d.face > 0 ? [[hw, -hh], [-hw, -hh], [-hw, hh], [hw, hh]] : [[-hw, -hh], [hw, -hh], [hw, hh], [-hw, hh]];
+        const n: Vec3 = d.axis === 'x' ? [0, 0, d.face] : [d.face, 0, 0];
+        pts.forEach(([a, b], i) => {
+          if (d.axis === 'x') posters.pos.push(d.x + a, d.y + b, d.z + off);
+          else posters.pos.push(d.x + off, d.y + b, d.z + a);
+          posters.nor.push(...n);
+          posters.uv.push(i === 0 || i === 3 ? u0 : u1, i < 2 ? v0 : v1);
+        });
+        posters.idx.push(base, base + 1, base + 2, base, base + 2, base + 3);
+        break;
+      }
+      case 'vpipe': {
+        // drain pipe / conduit standing off a wall face, with brackets, a hopper head and a shoe
+        const h = d.y1 - d.y0;
+        const ax = d.axis === 'x' ? 0 : 1;
+        const az = d.axis === 'x' ? 1 : 0;
+        addGeo('pipe', cylGeo('pipe', d.r, h, d.x, d.y0 + h / 2, d.z, 8));
+        for (let y = d.y0 + 0.5; y < d.y1 - 0.2; y += 1.6) {
+          addGeo('metal', boxGeo('metal', ax ? 0.05 + d.r * 2 : 0.05, 0.05, ax ? 0.05 : 0.05 + d.r * 2, d.x - ax * d.face * (d.r + 0.02), y, d.z - az * d.face * (d.r + 0.02)));
+        }
+        addGeo('pipe', boxGeo('pipe', d.r * 2.6, 0.16, d.r * 2.6, d.x, d.y1 - 0.08, d.z)); // hopper
+        addGeo('pipe', boxGeo('pipe', d.r * 2.4, 0.12, d.r * 2.4, d.x, d.y0 + 0.06, d.z)); // shoe
+        break;
+      }
+      case 'boom': {
+        // rising-arm barrier: red/white arm on the housing, counterweight behind the pivot
+        const ca = Math.cos(d.raise);
+        const sa = Math.sin(d.raise);
+        const dx = Math.cos(d.yaw);
+        const dz = -Math.sin(d.yaw);
+        const ex = d.x + dx * d.len * ca;
+        const ey = 1.0 + d.len * sa;
+        const ez = d.z + dz * d.len * ca;
+        const segs = 8;
+        for (let i = 0; i < segs; i++) {
+          const t0 = i / segs;
+          const t1 = (i + 1) / segs;
+          const key = i % 2 ? 'white' : 'taillight';
+          addGeo(key, barGeo(key, [d.x + (ex - d.x) * t0, 1.0 + (ey - 1.0) * t0, d.z + (ez - d.z) * t0], [d.x + (ex - d.x) * t1, 1.0 + (ey - 1.0) * t1, d.z + (ez - d.z) * t1], 0.09));
+        }
+        addGeo('black', boxGeo('black', 0.34, 0.26, 0.22, d.x - dx * 0.32, 1.0 - 0.32 * sa, d.z - dz * 0.32, d.yaw));
+        break;
+      }
+      case 'skyline': {
+        // trees and dark buildings beyond the walls: shapes that only read against the sky
+        const r = mulberry32(d.seed);
+        const b = map.bounds;
+        const cx = (b.minX + b.maxX) / 2;
+        const cz = (b.minZ + b.maxZ) / 2;
+        const hx = (b.maxX - b.minX) / 2;
+        const hz = (b.maxZ - b.minZ) / 2;
+        const keepOut = d.keepOut ?? [];
+        const ring = (gap: number): [number, number] => {
+          // a point `gap` metres outside the perimeter, spread evenly around it with some jitter
+          const per = 2 * (hx + hz + gap * 2);
+          let t = r() * per;
+          if (t < hx + gap) return [cx - hx - gap + t, cz - hz - gap + (r() - 0.5) * 6];
+          t -= hx + gap;
+          if (t < hz + gap) return [cx + hx + gap + (r() - 0.5) * 6, cz - hz - gap + t];
+          t -= hz + gap;
+          if (t < hx + gap) return [cx + hx + gap - t, cz + hz + gap + (r() - 0.5) * 6];
+          t -= hx + gap;
+          return [cx - hx - gap + (r() - 0.5) * 6, cz + hz + gap - t];
+        };
+        const free = (x: number, z: number): boolean => !keepOut.some(([kx, kz, kr]) => Math.hypot(x - kx, z - kz) < kr);
+        for (let i = 0; i < d.trees; i++) {
+          let [x, z] = ring(7 + r() * 24);
+          for (let tries = 0; tries < 12 && !free(x, z); tries++) [x, z] = ring(7 + r() * 24);
+          const h = 6 + r() * 8;
+          const s = 1.8 + r() * 2.2;
+          addGeo('silhouette', cylGeo('silhouette', 0.22 + s * 0.05, h * 0.5, x, h * 0.25, z, 6, 0.14));
+          const lobes = 3 + Math.floor(r() * 3);
+          for (let k = 0; k < lobes; k++) {
+            const g = new THREE.IcosahedronGeometry(s * (0.7 + r() * 0.5), 1);
+            g.scale(1, 0.85 + r() * 0.5, 1);
+            g.translate(x + (r() - 0.5) * s * 1.3, h * (0.55 + r() * 0.4), z + (r() - 0.5) * s * 1.3);
+            addGeo('silhouette', g);
+          }
+        }
+        for (let i = 0; i < d.blocks; i++) {
+          let [x, z] = ring(16 + r() * 26);
+          for (let tries = 0; tries < 12 && !free(x, z); tries++) [x, z] = ring(16 + r() * 26);
+          const w = 8 + r() * 12;
+          const dp = 8 + r() * 10;
+          const h = 7 + r() * 16;
+          addGeo('silhouette', boxGeo('silhouette', w, h, dp, x, h / 2, z));
+          if (r() < 0.6) addGeo('silhouette', boxGeo('silhouette', w * 0.3, 2.2, dp * 0.3, x + (r() - 0.5) * w * 0.4, h + 1.1, z)); // roof plant
+          if (r() < 0.5) addGeo('silhouette', cylGeo('silhouette', 0.06, 5, x + (r() - 0.5) * w * 0.6, h + 2.5, z, 5)); // mast
+          // a few lit windows on the two faces that look at the compound
+          const faces: [number, number, number, number][] = [[Math.sign(cx - x) || 1, 0, w, dp], [0, Math.sign(cz - z) || 1, dp, w]];
+          for (const [fx, fz, depth, span] of faces) {
+            const n = Math.floor(r() * 4);
+            for (let k = 0; k < n; k++) {
+              const wy = 2.5 + r() * Math.max(1, h - 4.5);
+              const along = (r() - 0.5) * (span - 2.4);
+              const px = fx !== 0 ? x + fx * (depth / 2 + 0.06) : x + along;
+              const pz = fz !== 0 ? z + fz * (depth / 2 + 0.06) : z + along;
+              addGeo('windowLit', boxGeo('windowLit', fx !== 0 ? 0.04 : 1.1, 1.3, fz !== 0 ? 0.04 : 1.1, px, wy, pz));
+            }
+          }
+        }
         break;
       }
     }
   }
 
+  const meshOf = (b: { pos: number[]; nor: number[]; uv: number[]; idx: number[] }, mat: THREE.Material, name: string, order: number): void => {
+    if (!b.idx.length) return;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(b.pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(b.nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(b.uv, 2));
+    g.setIndex(b.idx);
+    owned.push(g);
+    const m = new THREE.Mesh(g, mat);
+    m.receiveShadow = true;
+    m.renderOrder = order;
+    m.name = name;
+    group.add(m);
+  };
+  if (decals.matt.idx.length || decals.wet.idx.length || decals.metal.idx.length) {
+    const tex = decalTexture();
+    const offset = { transparent: true, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 };
+    const mats: Record<DecalGroup, THREE.MeshStandardMaterial> = {
+      matt: new THREE.MeshStandardMaterial({ map: tex, roughness: 0.92, metalness: 0, ...offset }),
+      wet: new THREE.MeshStandardMaterial({ map: tex, roughness: 0.07, metalness: 0, envMapIntensity: 1.6, ...offset }),
+      metal: new THREE.MeshStandardMaterial({ map: tex, roughness: 0.5, metalness: 0.8, ...offset }),
+    };
+    owned.push(tex, mats.matt, mats.wet, mats.metal);
+    meshOf(decals.matt, mats.matt, 'decals', 1);
+    meshOf(decals.wet, mats.wet, 'puddles', 1);
+    meshOf(decals.metal, mats.metal, 'covers', 1);
+  }
+  if (posters.idx.length) {
+    const tex = posterTexture();
+    const mat = new THREE.MeshStandardMaterial({ map: tex, alphaTest: 0.5, roughness: 0.84, metalness: 0, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    owned.push(tex, mat);
+    meshOf(posters, mat, 'posters', 1);
+  }
   if (glass.length) {
     const merged = mergeGeometries(glass, false);
     for (const g of glass) g.dispose();

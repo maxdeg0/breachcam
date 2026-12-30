@@ -15,7 +15,7 @@ import { ENEMY_STATE, F_FLASHLIGHT, F_SPRINT, PLAYER } from '../shared/constants
 import { LOOP_KEYS, SFX_FILES, STEP_SURFACES, radioFile, stepFile } from '../shared/audio/assets.js';
 import { RADIO_QUEUE_MAX, RadioQueue } from '../shared/audio/radioQueue.js';
 import { profileFor, surfaceAt, surfaceFromMat } from '../shared/audio/scenes.js';
-import { COMPOUND_V1, type MapDef } from '../shared/map.js';
+import { COMPOUND_V1, MAPS, type MapDef } from '../shared/map.js';
 import { dirFromYawPitch, yawPitchTo, type Vec3 } from '../shared/math.js';
 import { ES, PS, type ClientMsg, type ServerMsg } from '../shared/protocol.js';
 
@@ -367,6 +367,13 @@ async function main(): Promise<void> {
       surfaceAt(upper, 0, 0, 0, 'gravel') === 'concrete' && surfaceAt(upper, 0, 3, 0, 'gravel') === 'metal' && surfaceAt(upper, 1, 6, 1, 'gravel') === 'wood' && surfaceAt(upper, 9, 0, 9, 'gravel') === 'gravel',
     );
     check('footsteps: material names map to surfaces', surfaceFromMat('tile') === 'concrete' && surfaceFromMat('boards') === 'wood' && surfaceFromMat('catwalk') === 'metal' && surfaceFromMat('dirt') === 'gravel');
+    // step 15: the upgraded Compound yard is gravel everywhere outdoors (yard, road, apron); only the building floors are hard
+    const yard = (x: number, z: number): string => surfaceAt(MAPS.compound!, x, 0, z, 'gravel');
+    check(
+      'footsteps: compound yard, road and apron are gravel; building floors are concrete',
+      yard(-15, 0) === 'gravel' && yard(15, 5) === 'gravel' && yard(0, 5) === 'gravel' && yard(0, 20) === 'gravel' && yard(0, -17) === 'gravel' && yard(-16, -17) === 'concrete' && yard(16, -16) === 'concrete' && yard(-8.5, 17.5) === 'concrete',
+      `${yard(-15, 0)}/${yard(0, 5)}/${yard(0, -17)}/${yard(-16, -17)}`,
+    );
     check(
       'scenes: menu, safehouse, warehouse and compound profiles',
       profileFor('menu').music === 'music_menu' &&

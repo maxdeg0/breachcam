@@ -126,6 +126,7 @@ B.prop('boxstack', -17.2, -12.4, 0.9, 0.8, 1.1);
 B.prop('crate', -19.2, 13.8, 1.0, 1.0, 1.0);
 B.prop('crate', -19.2, 13.8, 0.9, 0.9, 0.9, 1.0);
 B.prop('workbench', -19.4, 10.5, 0.7, 1.6, 0.95);
+B.prop('lathe', -19.45, 8.3, 0.64, 2.0, 1.0); // machine shop corner, beside the workbench
 B.prop('palletjack', 8.2, 12.8, 0.6, 1.5, 1.2);
 B.prop('sandbags', 0, -1.6, 2.2, 0.6, 0.9);
 // ------------------------------------------------------------------ offices

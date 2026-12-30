@@ -119,6 +119,17 @@ All files live in `public/assets/models/tripo/`.
 | `sandbag_wall.glb` | sandbag barricade |
 | `tactical_sofa.glb` | living-room sofa |
 | `office_desk_monitor.glb` | desks with monitor |
+| `military_pickup.glb` | compound military pickup trucks |
+| `armored_suv.glb` | compound armored tactical SUVs |
+| `water_tower.glb` | compound skyline water tower |
+| `industrial_lathe.glb` | warehouse industrial lathe |
+| `apartment_kitchen.glb` | safehouse kitchen counter & cabinets |
+| `bedroom_set.glb` | safehouse upstairs bedroom set |
+
+### Compound Environment Textures & Props — Poly Haven (CC0 1.0)
+
+- Textures (CC0): `worn_brick_wall`, `precast_concrete_wall`, `worn_asphalt`, `gravel_ground_01`, `rusty_corrugated_iron`, `old_wood_floor` — https://polyhaven.com/
+- Models (CC0): `old_tyre`, `trashbag`, `utility_box_01`, `propane_tank`, `shrub_sorrel_01`, `barrel_03` — https://polyhaven.com/
 
 ## Software
 

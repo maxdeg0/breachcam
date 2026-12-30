@@ -147,6 +147,11 @@ export function makeMaterials(tex: Textures): Record<string, THREE.Material> {
     metal: std('metal', { metalness: 0.5 }),
     corrugated: std('corrugated', { metalness: 0.55 }),
     brick: std('brick'),
+    brickwall: std('brickwall'),
+    precast: std('precast'),
+    roadasphalt: std('roadasphalt'),
+    gravel: std('gravel'),
+    iron: std('iron', { metalness: 0.55 }),
     asphalt: std('asphalt'),
     dirt: std('dirt'),
     grate: std('grate', { metalness: 0.6, alphaTest: 0.5, side: THREE.DoubleSide }),
@@ -205,6 +210,9 @@ export function makeMaterials(tex: Textures): Record<string, THREE.Material> {
     lamp: new THREE.MeshBasicMaterial({ color: new THREE.Color(2.4, 2.4, 2.2) }),
     beacon: new THREE.MeshBasicMaterial({ color: new THREE.Color(3, 0.2, 0.15), fog: false }),
     skylight: new THREE.MeshBasicMaterial({ color: 0x1a2740 }),
+    // beyond the perimeter: near-black shapes that only read against the sky
+    silhouette: new THREE.MeshBasicMaterial({ color: 0x04060a, fog: true }),
+    windowLit: new THREE.MeshBasicMaterial({ color: new THREE.Color(1.5, 1.05, 0.55), fog: true }),
   };
   // one alias per replaceable prop kind (the stand-in mesh uses the kind as its material key)
   mats.container = mats.containerRed;
@@ -226,6 +234,18 @@ export function makeMaterials(tex: Textures): Record<string, THREE.Material> {
   mats.sandbags = mats.linen;
   mats.plank = mats.wood;
   mats.stone = mats.concrete;
+  mats.milpickup = mats.metal;
+  mats.armoredsuv = mats.metal;
+  mats.watertower = mats.metal;
+  mats.lathe = mats.metal;
+  mats.kitchen = mats.appliance;
+  mats.bedroomset = mats.linen;
+  mats.tyre = mats.rubber;
+  mats.trashbag = mats.black;
+  mats.utilitybox = mats.metal;
+  mats.propane = mats.appliance;
+  mats.shrub = mats.leaf;
+  mats.steelbarrel = mats.metal;
   return mats;
 }
 
@@ -312,7 +332,7 @@ export function addFixture(ctx: BuildCtx, def: LightDef, seed: number): void {
     return m;
   };
   if (kind === 'none') {
-    ctx.fixtures.push({ def, tube: null, level: 1, seed, accent: false, range: 10 });
+    ctx.fixtures.push({ def, tube: null, level: 1, seed, accent: false, range: 16 });
     return;
   }
   if (kind === 'ceil') {
@@ -370,6 +390,32 @@ export function addFixture(ctx: BuildCtx, def: LightDef, seed: number): void {
     ctx.fixtures.push({ def, tube, level: 1, seed, accent: true, cone, range: 18 });
     return;
   }
+  if (kind === 'wall') {
+    // bulkhead lamp on a bracket arm reaching out from the wall (def.dir = wall normal)
+    const [dx, dz] = def.dir ?? [1, 0];
+    const wx = x - dx * 0.34;
+    const wz = z - dz * 0.34;
+    const yaw = Math.atan2(dx, dz);
+    ctx.addGeo('black', boxGeo('black', 0.14, 0.2, 0.03, wx + dx * 0.015, y + 0.14, wz + dz * 0.015, yaw)); // back plate
+    ctx.addGeo('black', barGeo('black', [wx, y + 0.2, wz], [x, y + 0.2, z], 0.03)); // arm
+    ctx.addGeo('black', barGeo('black', [wx, y + 0.14, wz], [x, y + 0.09, z], 0.012)); // brace
+    ctx.addGeo('black', cylGeo('black', 0.17, 0.09, x, y + 0.075, z, 12, 0.05)); // enamel shade
+    const tube = new THREE.Mesh(bulbGeo ?? (bulbGeo = new THREE.SphereGeometry(0.045, 10, 8)), new THREE.MeshBasicMaterial({ color: def.color }));
+    ctx.owned.push(tube.material as THREE.Material);
+    tube.position.set(x, y, z);
+    group.add(tube);
+    // a faint pool on the ground under the lamp: the nearest six fixtures get a real light, the rest only glow
+    const pg = new THREE.PlaneGeometry(5, 5);
+    const pm = new THREE.MeshBasicMaterial({ map: ctx.glowTex, color: def.color, transparent: true, opacity: 0.13, blending: THREE.AdditiveBlending, depthWrite: false, fog: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+    ctx.owned.push(pg, pm);
+    const pool = new THREE.Mesh(pg, pm);
+    pool.rotation.x = -Math.PI / 2;
+    pool.position.set(x + dx * 0.5, 0.03, z + dz * 0.5);
+    pool.renderOrder = 2;
+    group.add(pool);
+    ctx.fixtures.push({ def, tube, level: 1, seed, accent: true, range: 12 });
+    return;
+  }
   // 'bulb' and 'accent': a bare bulb under a small shade
   bulbGeo ??= new THREE.SphereGeometry(0.045, 10, 8);
   const tube = new THREE.Mesh(bulbGeo, new THREE.MeshBasicMaterial({ color: def.color }));
@@ -417,4 +463,16 @@ export const FALLBACK_MAT: Partial<Record<PropKind, string>> = {
   generator: 'metal',
   workbench: 'wood',
   sandbags: 'linen',
+  milpickup: 'metal',
+  armoredsuv: 'metal',
+  watertower: 'metal',
+  lathe: 'metal',
+  kitchen: 'appliance',
+  bedroomset: 'linen',
+  tyre: 'rubber',
+  trashbag: 'black',
+  utilitybox: 'metal',
+  propane: 'appliance',
+  shrub: 'leaf',
+  steelbarrel: 'metal',
 };

@@ -1,8 +1,12 @@
-// COMPOUND — an outdoor night yard behind concrete walls.
-// A central road runs from the south gate to a watchtower; a command post (north-west, hostage in the
-// back room) and a motor pool garage (north-east) face each other across it, with a guard shack and a
-// storage shed near the gate. Parked vehicles, containers, sandbags and barriers break up the long
-// sightlines; the tower is climbed by a switchback steel stair and overlooks the whole yard.
+// COMPOUND — an outdoor night yard behind precast concrete walls.
+// A central road runs from the south gate to a watchtower; a brick command post (north-west, hostage in
+// the back room) and a precast motor pool garage (north-east) face each other across it, with a
+// corrugated guard shack and storage shed near the gate. Parked vehicles (real generated pickup and
+// armoured SUV models), containers, sandbags, barriers and clutter break up the long sightlines; the
+// tower is climbed by a switchback steel stair and overlooks the whole yard.
+// Step 15: real PBR surfaces, real vehicle and clutter models, wall dressing, razor wire, a detailed
+// gate, ground decals, curbs, a brighter moonlit sky and a skyline beyond the walls.
+import type { DecalSprite, MatId, PosterArt, PropKind } from '../map.js';
 import { MapBuilder, door, gap, window, type Opening, type StairOpts } from '../mapkit.js';
 
 const TOP = 4.8; // watchtower platform
@@ -13,64 +17,170 @@ const SODIUM = 0xffb060;
 
 const B = new MapBuilder('compound', 'Compound', 'Moonlit yard: command post, garage, guard shack, vehicles and a climbable watchtower.', {
   sky: true,
-  fog: 0.013,
-  fogColor: 0x070b14,
-  ambient: 0.12,
-  ambientColor: 0x6f86b0,
-  moon: { dir: [-0.45, 0.72, 0.52], color: MOON, intensity: 3.0 },
-  env: 0.3,
+  fog: 0.011,
+  fogColor: 0x0a101c,
+  ambient: 0.3,
+  ambientColor: 0x7f96c4,
+  moon: { dir: [-0.45, 0.72, 0.52], color: MOON, intensity: 3.8 },
+  env: 0.45,
   far: 180,
-  exposure: 1.3,
+  exposure: 1.4,
+  skyTop: 0x0b1630,
+  skyHorizon: 0x26365a,
+  skyGlow: 0x3a2a1a,
+  clouds: 0.7,
 });
 
-// ------------------------------------------------------------------ ground + perimeter
-B.slab(-26.5, -26.5, 26.5, 26.5, 0, 0.2, 'dirt', 'concrete', [], 'floor');
-B.vbox([-160, -0.4, -160], [160, -0.06, 160], 'dirt', 'bottom,sides'); // the land beyond the walls
+// ------------------------------------------------------------------ ground
+// One box per surface so each carries its own material (and footstep sound): gravel yard, asphalt road
+// and apron, concrete floors inside the buildings.
+const ground = (x0: number, z0: number, x1: number, z1: number, mat: MatId = 'gravel'): void => {
+  B.box([x0, -0.2, z0], [x1, 0, z1], mat, { matBottom: 'concrete', tag: 'floor' });
+};
+ground(-26.5, -26.5, 26.5, -22.15); // behind the north buildings
+ground(-26.5, -22.15, -22.15, -11.85); // west of the command post
+ground(22.15, -22.15, 26.5, -9.85); // east of the garage
+ground(-26.5, -11.85, -3, -9.85);
+ground(3, -11.85, 9.85, -9.85);
+ground(-26.5, -9.85, -3, 13.85); // west yard
+ground(3, -9.85, 26.5, 13.85); // east yard
+ground(-26.5, 13.85, -11.15, 20.15);
+ground(-5.85, 13.85, -3, 20.15);
+ground(3, 13.85, 13.85, 20.15);
+ground(20.15, 13.85, 26.5, 20.15);
+ground(-26.5, 20.15, -3, 26.5);
+ground(3, 20.15, 26.5, 26.5);
+ground(-3, -11.85, 3, 26.5, 'roadasphalt'); // the road
+ground(-9.85, -22.15, 9.85, -11.85, 'roadasphalt'); // apron between the buildings
+ground(-22.15, -22.15, -9.85, -11.85, 'concrete'); // command post
+ground(9.85, -22.15, 22.15, -9.85, 'concrete'); // garage
+ground(-11.15, 14.85, -5.85, 20.15, 'concrete'); // guard shack
+ground(13.85, 13.85, 20.15, 20.15, 'concrete'); // storage shed
+B.vbox([-160, -0.4, -160], [160, -0.06, 160], 'gravel', 'bottom,sides'); // the land beyond the walls
 B.mapBounds = { minX: -25.4, maxX: 25.4, minZ: -25.4, maxZ: 25.4 };
-const PERIM = { h: 3.4, t: 0.5, mat: 'concrete', cap: true } as const;
+
+// curbs along the road (15 cm: you step over them), dropped where vehicles turn into the yard
+const curb = (x0: number, z0: number, x1: number, z1: number): void => {
+  B.box([x0, 0, z0], [x1, 0.15, z1], 'precast', { tag: 'block' });
+};
+for (const [z0, z1] of [[-11.85, -7], [-1.5, 3], [9.5, 25.6]] as const) curb(-3.2, z0, -3, z1);
+for (const [z0, z1] of [[-11.85, -6], [-0.5, 25.6]] as const) curb(3, z0, 3.2, z1);
+
+// ------------------------------------------------------------------ perimeter: precast panels between pillars, plinth, coping, razor wire
+const PERIM = { h: 3.4, t: 0.5, mat: 'precast', cap: true } as const;
 B.wallX(26, -26.25, 26.25, { ...PERIM, openings: [gap(0, 6, 3.4)] }); // gate
 B.wallX(-26, -26.25, 26.25, { ...PERIM });
 B.wallZ(-26, -25.75, 25.75, { ...PERIM });
 B.wallZ(26, -25.75, 25.75, { ...PERIM });
+const pillar = (x: number, z: number, s = 0.7, h = 3.62): void => {
+  B.vbox([x - s / 2, 0, z - s / 2], [x + s / 2, h, z + s / 2], 'precast', 'bottom');
+  B.vbox([x - s / 2 - 0.06, h, z - s / 2 - 0.06], [x + s / 2 + 0.06, h + 0.12, z + s / 2 + 0.06], 'precast', 'bottom');
+};
+for (let k = -26; k <= 26; k += 4) {
+  if (Math.abs(k) > 4) pillar(k, 26);
+  pillar(k, -26);
+  if (Math.abs(k) < 26) {
+    pillar(-26, k);
+    pillar(26, k);
+  }
+}
+// plinth course and coping on the inner faces
+B.vbox([-25.75, 0, 25.63], [-3.9, 0.35, 25.75], 'precast', 'bottom');
+B.vbox([3.9, 0, 25.63], [25.75, 0.35, 25.75], 'precast', 'bottom');
+B.vbox([-25.75, 0, -25.75], [25.75, 0.35, -25.63], 'precast', 'bottom');
+B.vbox([-25.75, 0, -25.63], [-25.63, 0.35, 25.63], 'precast', 'bottom');
+B.vbox([25.63, 0, -25.63], [25.75, 0.35, 25.63], 'precast', 'bottom');
+B.vbox([-26.3, 3.4, 25.7], [-3.9, 3.48, 26.3], 'precast', 'bottom');
+B.vbox([3.9, 3.4, 25.7], [26.3, 3.48, 26.3], 'precast', 'bottom');
+B.vbox([-26.3, 3.4, -26.3], [26.3, 3.48, -25.7], 'precast', 'bottom');
+B.vbox([-26.3, 3.4, -25.7], [-25.7, 3.48, 25.7], 'precast', 'bottom');
+B.vbox([25.7, 3.4, -25.7], [26.3, 3.48, 25.7], 'precast', 'bottom');
 B.decor.push(
-  { kind: 'wire', x0: -26, z0: 26, x1: -3, z1: 26, y: 3.4 },
-  { kind: 'wire', x0: 3, z0: 26, x1: 26, z1: 26, y: 3.4 },
-  { kind: 'wire', x0: -26, z0: -26, x1: 26, z1: -26, y: 3.4 },
-  { kind: 'wire', x0: -26, z0: -26, x1: -26, z1: 26, y: 3.4 },
-  { kind: 'wire', x0: 26, z0: -26, x1: 26, z1: 26, y: 3.4 },
-  { kind: 'finish', x0: -3, z0: -12, x1: 3, z1: 26, y0: -0.5, y1: 0.5, floor: 'asphalt' }, // the road
-  { kind: 'finish', x0: -10, z0: -22, x1: 10, z1: -12, y0: -0.5, y1: 0.5, floor: 'asphalt' }, // apron between the buildings
-  { kind: 'stripe', x0: -0.08, z0: -12, x1: 0.08, z1: 25, y: 0, color: 0xb8b8a8 },
-  { kind: 'stripe', x0: -3, z0: 24.6, x1: 3, z1: 25.2, y: 0 },
+  { kind: 'wire', x0: -26, z0: 26, x1: -3.9, z1: 26, y: 3.48 },
+  { kind: 'wire', x0: 3.9, z0: 26, x1: 26, z1: 26, y: 3.48 },
+  { kind: 'wire', x0: -26, z0: -26, x1: 26, z1: -26, y: 3.48 },
+  { kind: 'wire', x0: -26, z0: -26, x1: -26, z1: 26, y: 3.48 },
+  { kind: 'wire', x0: 26, z0: -26, x1: 26, z1: 26, y: 3.48 },
+  // conduit along the west and east walls, with drops at the pillars
+  { kind: 'pipe', x0: -25.66, z0: -25.5, x1: -25.66, z1: 25.5, y: 2.85, r: 0.035, hang: 0 },
+  { kind: 'pipe', x0: 25.66, z0: -25.5, x1: 25.66, z1: 25.5, y: 2.85, r: 0.035, hang: 0 },
+  { kind: 'vpipe', x: -25.67, z: -10, y0: 0, y1: 2.85, r: 0.04, axis: 'z', face: 1 },
+  { kind: 'vpipe', x: -25.67, z: 10, y0: 0, y1: 2.85, r: 0.04, axis: 'z', face: 1 },
+  { kind: 'vpipe', x: 25.67, z: -2, y0: 0, y1: 2.85, r: 0.04, axis: 'z', face: -1 },
+  { kind: 'vpipe', x: 25.67, z: 14, y0: 0, y1: 2.85, r: 0.04, axis: 'z', face: -1 },
+  { kind: 'vpipe', x: -14, z: -25.67, y0: 0, y1: 3.3, r: 0.05, axis: 'x', face: 1 },
+  { kind: 'vpipe', x: 6, z: -25.67, y0: 0, y1: 3.3, r: 0.05, axis: 'x', face: 1 },
 );
 
+// ------------------------------------------------------------------ gate: posts, the sliding leaf parked open, track and boom
+for (const s of [-1, 1]) {
+  const x = s * 3.45;
+  B.box([x - 0.45, 0, 25.55], [x + 0.45, 4.0, 26.45], 'precast', { tag: 'block' });
+  B.vbox([x - 0.53, 4.0, 25.47], [x + 0.53, 4.14, 26.53], 'precast', 'bottom');
+  B.vbox([Math.min(x - s * 0.45, x - s * 0.465), 0.15, 25.7], [Math.max(x - s * 0.45, x - s * 0.465), 1.5, 26.3], 'hazard', 'top,bottom'); // hazard plate on the road side
+  B.vbox([x - 0.2, 4.14, 25.8], [x + 0.2, 4.5, 26.2], 'metal', 'bottom'); // lamp stub on the cap
+}
+B.box([3.3, 0, 25.26], [9.5, 2.6, 25.46], 'metal', { tag: 'block', hidden: true }); // the parked gate leaf
+B.vbox([3.3, 0.12, 25.3], [9.5, 0.22, 25.42], 'metal'); // bottom rail
+B.vbox([3.3, 2.5, 25.3], [9.5, 2.6, 25.42], 'metal'); // top rail
+B.vbox([3.3, 1.3, 25.32], [9.5, 1.38, 25.4], 'metal'); // mid rail
+B.vbox([3.3, 0.22, 25.31], [3.38, 2.5, 25.41], 'metal'); // stiles
+B.vbox([9.42, 0.22, 25.31], [9.5, 2.5, 25.41], 'metal');
+for (const x of [4.75, 6.4, 8.05]) B.vbox([x - 0.03, 0.22, 25.32], [x + 0.03, 2.5, 25.4], 'metal'); // mullions
+B.vbox([3.38, 0.22, 25.355], [9.42, 2.5, 25.365], 'fence', 'top,bottom'); // chain-link infill
+B.vbox([-3.2, 0, 25.33], [9.9, 0.025, 25.39], 'metal', 'bottom'); // track
+B.vbox([9.75, 0, 25.22], [9.95, 2.75, 25.5], 'metal', 'bottom'); // guide post
+B.box([-3.75, 0, 24.45], [-3.45, 1.15, 24.75], 'metal', { tag: 'block' }); // boom barrier housing
+B.vbox([-3.77, 0.25, 24.43], [-3.43, 0.6, 24.77], 'hazard', 'top,bottom');
+B.decor.push({ kind: 'boom', x: -3.6, z: 24.6, yaw: 0, len: 6.6, raise: 1.36 });
+
 // ------------------------------------------------------------------ buildings
-const building = (x0: number, z0: number, x1: number, z1: number, h: number, open: { s?: Opening[]; n?: Opening[]; e?: Opening[]; w?: Opening[] }): void => {
+const building = (x0: number, z0: number, x1: number, z1: number, h: number, ext: MatId, open: { s?: Opening[]; n?: Opening[]; e?: Opening[]; w?: Opening[] }): void => {
   const o = { h, t: 0.3 } as const;
-  B.wallX(z1, x0 - 0.15, x1 + 0.15, { ...o, mat: 'concrete', matNeg: 'plaster', openings: open.s });
-  B.wallX(z0, x0 - 0.15, x1 + 0.15, { ...o, mat: 'plaster', matNeg: 'concrete', openings: open.n });
-  B.wallZ(x1, z0 + 0.15, z1 - 0.15, { ...o, mat: 'concrete', matNeg: 'plaster', openings: open.e });
-  B.wallZ(x0, z0 + 0.15, z1 - 0.15, { ...o, mat: 'plaster', matNeg: 'concrete', openings: open.w });
+  B.wallX(z1, x0 - 0.15, x1 + 0.15, { ...o, mat: ext, matNeg: 'plaster', openings: open.s });
+  B.wallX(z0, x0 - 0.15, x1 + 0.15, { ...o, mat: 'plaster', matNeg: ext, openings: open.n });
+  B.wallZ(x1, z0 + 0.15, z1 - 0.15, { ...o, mat: ext, matNeg: 'plaster', openings: open.e });
+  B.wallZ(x0, z0 + 0.15, z1 - 0.15, { ...o, mat: 'plaster', matNeg: ext, openings: open.w });
   B.slab(x0 - 0.15, z0 - 0.15, x1 + 0.15, z1 + 0.15, h + 0.3, 0.3, 'roof', 'ceil', [], 'roof');
-  B.decor.push({ kind: 'finish', x0: x0 + 0.15, z0: z0 + 0.15, x1: x1 - 0.15, z1: z1 - 0.15, y0: -0.5, y1: 0.5, floor: 'concrete' });
+  const p = 0.04; // proud of the wall face
+  // plinth course, corner piers and an eaves band, so the elevations are not four flat planes
+  B.vbox([x0 - 0.15 - p, 0, z0 - 0.15 - p], [x1 + 0.15 + p, 0.4, z0 - 0.15], 'precast', 'bottom');
+  B.vbox([x0 - 0.15 - p, 0, z1 + 0.15], [x1 + 0.15 + p, 0.4, z1 + 0.15 + p], 'precast', 'bottom');
+  B.vbox([x0 - 0.15 - p, 0, z0 - 0.15], [x0 - 0.15, 0.4, z1 + 0.15], 'precast', 'bottom');
+  B.vbox([x1 + 0.15, 0, z0 - 0.15], [x1 + 0.15 + p, 0.4, z1 + 0.15], 'precast', 'bottom');
+  for (const [cx, cz] of [[x0 - 0.15, z0 - 0.15], [x1 + 0.15, z0 - 0.15], [x0 - 0.15, z1 + 0.15], [x1 + 0.15, z1 + 0.15]] as const) {
+    B.vbox([cx - 0.22, 0.4, cz - 0.22], [cx + 0.22, h + 0.3, cz + 0.22], ext, 'top,bottom');
+  }
+  B.vbox([x0 - 0.15 - 0.08, h - 0.12, z0 - 0.15 - 0.08], [x1 + 0.15 + 0.08, h + 0.42, z1 + 0.15 + 0.08], ext === 'iron' ? 'metal' : 'precast', 'top');
 };
-// A — command post (north-west)
-building(-22, -22, -10, -12, 3, {
+// A — command post (north-west): weathered brick
+building(-22, -22, -10, -12, 3, 'brickwall', {
   s: [door(-18, 1.1, 1.8, -1, 1), window(-13.5, 1.6)],
   e: [door(-17, 1.1, 1.8, -1, -1), window(-20, 1.2)],
   w: [window(-17, 1.2)],
 });
 B.wallZ(-16, -21.85, -12.15, { mat: 'plaster', openings: [door(-19, 1.0, 1.7, 1, 1)] }); // back room
-// B — motor pool garage (north-east)
-building(10, -22, 22, -10, 3, {
+// B — motor pool garage (north-east): precast panels
+building(10, -22, 22, -10, 3, 'precast', {
   s: [window(12, 1.4), gap(16, 4.2, 3)],
   w: [door(-18, 1.0, 1.8, 1, -1), window(-13.5, 1.4)],
   e: [window(-16, 1.4)],
 });
-// C — guard shack by the gate
-building(-11, 15, -6, 20, 2.8, { e: [door(17.5, 1.0, 1.7, -1, 1)], n: [window(-8.5, 1.6)], s: [window(-8.5, 1.4)] });
-// D — storage shed
-building(14, 14, 20, 20, 2.8, { w: [door(17, 1.1, 1.7, 1, -1)], n: [window(17, 1.2)] });
+B.vbox([13.7, 3.0, -10.2], [18.3, 3.46, -9.7], 'iron'); // roller-shutter housing over the big door
+// C — guard shack by the gate: corrugated iron
+building(-11, 15, -6, 20, 2.8, 'iron', { e: [door(17.5, 1.0, 1.7, -1, 1)], n: [window(-8.5, 1.6)], s: [window(-8.5, 1.4)] });
+// D — storage shed: corrugated iron
+building(14, 14, 20, 20, 2.8, 'iron', { w: [door(17, 1.1, 1.7, 1, -1)], n: [window(17, 1.2)] });
+// downpipes on the buildings
+B.decor.push(
+  { kind: 'vpipe', x: -10.6, z: -11.78, y0: 0, y1: 3.2, r: 0.05, axis: 'x', face: 1 },
+  { kind: 'vpipe', x: -22.26, z: -14, y0: 0, y1: 3.2, r: 0.05, axis: 'z', face: -1 },
+  { kind: 'vpipe', x: 12.4, z: -9.78, y0: 0, y1: 3.2, r: 0.05, axis: 'x', face: 1 },
+  { kind: 'vpipe', x: 22.26, z: -12, y0: 0, y1: 3.2, r: 0.05, axis: 'z', face: 1 },
+  { kind: 'vpipe', x: -10.84, z: 15.6, y0: 0, y1: 3.0, r: 0.04, axis: 'x', face: -1 },
+  { kind: 'vpipe', x: 14.5, z: 13.84, y0: 0, y1: 3.0, r: 0.04, axis: 'x', face: -1 },
+  { kind: 'pipe', x0: -9.6, z0: -11.74, x1: -22.2, z1: -11.74, y: 2.72, r: 0.03, hang: 0 }, // conduit along the command post front
+);
 
 // ------------------------------------------------------------------ watchtower (switchback steel stair, platform at 4.8 m)
 const T1: StairOpts = { x0: 1.2, z0: -19.8, x1: 2.5, z1: -16.2, dir: 'z-', y0: 0, y1: 2.4, steps: 12, solid: false, mat: 'grate' };
@@ -89,49 +199,99 @@ B.rail(-2.5, -21.3, 2.5, -21.3, TOP);
 B.rail(2.5, -21.3, 2.5, -15, TOP);
 B.rail(-2.5, -15, 2.5, -15, TOP);
 B.rail(-2.5, -21.3, -2.5, -15, TOP);
-B.rail(-1.2, -19.8, -1.2, -16.2, TOP);
+B.rail(-1.2, -19.8, -1.2, -16.2,TOP);
 B.rail(-2.5, -19.8, -1.2, -19.8, TOP);
 for (const [x, z] of [[-2.6, -21.2], [2.6, -21.2], [-2.6, -15.1], [2.6, -15.1]] as const) {
   B.box([x - 0.12, 0, z - 0.12], [x + 0.12, TOP - 0.12, z + 0.12], 'metal', { tag: 'block' }); // legs
   B.vbox([x - 0.06, TOP, z - 0.06], [x + 0.06, 7.0, z + 0.06], 'metal'); // roof posts
 }
-B.vbox([-3.0, 7.0, -21.7], [3.0, 7.12, -14.6], 'corrugated'); // tower roof
+B.vbox([-3.0, 7.0, -21.7], [3.0, 7.12, -14.6], 'iron'); // tower roof
 B.prop('sandbags', 2.0, -18.5, 0.6, 2.2, 0.9, TOP);
 
-// ------------------------------------------------------------------ vehicles, containers, cover
-B.prop('pickup', -5.5, 6, 2.0, 5.0, 1.75, 0, { color: 0x4a4a3a });
-B.prop('pickup', 9, -3, 5.0, 2.0, 1.75, 0, { color: 0x2b3a4a });
-B.prop('van', -18.5, 3, 2.0, 4.8, 2.1, 0, { color: 0x5a5f58 });
-B.prop('truck', 22.5, 7, 2.5, 7.4, 3.2, 0, { color: 0x3a4046 });
-B.prop('suv', -18, 12, 4.7, 1.95, 1.8, 0, { color: 0x1c1e22 });
-B.prop('truck', 18, -17.5, 2.5, 7.0, 3.0, 0, { color: 0x4a4436 }); // inside the garage
+// ------------------------------------------------------------------ vehicles (real models), containers, cover
+B.vehicle('milpickup', -5.5, 6, 2); // nose north, parked along the road
+B.vehicle('milpickup', 9, -3, 3); // nose west
+B.vehicle('armoredsuv', -18.5, 3, 0); // nose south
+B.vehicle('milpickup', 22.5, 7, 0); // nose south, by the east wall
+B.vehicle('armoredsuv', -18, 12, 1); // nose east
+B.vehicle('armoredsuv', 18.4, -17.2, 2); // in the garage, nose north
+B.vehicle('armoredsuv', -5.6, -17.6, 0); // command post, nose south
+B.prop('watertower', 33, -33, 6.4, 6.4, 16, 0, { solid: false }); // skyline landmark beyond the north-east corner
 B.prop('container', -9, -3, 4.4, 1.74, 2.3);
 B.prop('container', -9, -5.2, 4.4, 1.74, 2.3, 0, { color: 0x2a4a6a });
 B.prop('container', 17, 5, 1.74, 4.4, 2.3);
+// sandbag checkpoints
 B.prop('sandbags', -5, 21, 2.2, 0.6, 0.9);
 B.prop('sandbags', 5, 21, 2.2, 0.6, 0.9);
+B.prop('sandbags', 5.5, 13.5, 2.2, 0.6, 0.9);
 B.prop('sandbags', -15.5, -10.8, 2.2, 0.6, 0.9);
 B.prop('sandbags', 0, -13.8, 2.2, 0.6, 0.9);
 B.prop('sandbags', 13.5, -8.4, 2.2, 0.6, 0.9);
+// concrete barriers: a chicane on the road at the gate, cover in the yards
+B.prop('barrier', -1.95, 19, 2.1, 0.6, 0.8);
+B.prop('barrier', 1.95, 16.5, 2.1, 0.6, 0.8);
 B.prop('barrier', -8, 14, 2.0, 0.6, 0.8);
 B.prop('barrier', 8, 8, 0.6, 2.0, 0.8);
 B.prop('barrier', -3, -6, 2.0, 0.6, 0.8);
 B.prop('barrier', 14, -4, 2.0, 0.6, 0.8);
 B.prop('crate', 8, -9, 1.0, 1.0, 1.0);
 B.prop('crate', 8, -9, 0.9, 0.9, 0.9, 1.0);
-B.prop('drum', 8.6, -10.4, 0.6, 0.6, 0.9);
-B.prop('drum', -22.5, 6, 0.6, 0.6, 0.9);
-B.prop('drum', -23.2, 6.2, 0.6, 0.6, 0.9);
 B.prop('ammocrate', -13, 9, 1.0, 0.7, 0.6);
 B.prop('generator', 20.5, 12.2, 1.4, 0.8, 1.1);
 B.prop('tank', 23.2, -1.5, 2.4, 2.4, 2.6);
 B.prop('tank', 23.2, -4.4, 2.4, 2.4, 2.6);
 B.prop('floodlight', -21, -6, 0.4, 0.4, 5);
 B.prop('floodlight', 21, -6, 0.4, 0.4, 5);
+B.prop('floodlight', 5.2, 23.2, 0.4, 0.4, 5, 0, { rot: 2 }); // checkpoint floodlight, aimed up the road
 B.prop('dumpster', -12.2, 17.5, 1.2, 2.0, 1.3, 0, { color: 0x2f4a3a });
-B.prop('tires', -3.4, 24.6, 0.8, 0.8, 0.7);
-B.prop('tires', 3.6, 19.5, 0.8, 0.8, 0.7);
-for (const [x, z] of [[-3.3, 23], [3.3, 23], [-3.3, 20.5], [3.3, 20.5]] as const) B.prop('cone', x, z, 0.3, 0.3, 0.5, 0, { solid: false });
+for (const [x, z] of [[-2.7, 23], [2.7, 23], [-2.7, 20.5], [2.7, 20.5]] as const) B.prop('cone', x, z, 0.3, 0.3, 0.5, 0, { solid: false });
+
+// ------------------------------------------------------------------ clutter: tyres, barrels, pallets, rubbish, utility boxes, gas bottles, weeds
+const stack = (kind: PropKind, x: number, z: number, n: number, w: number, d: number, h: number): void => {
+  for (let i = 0; i < n; i++) B.prop(kind, x, z, w, d, h, i * h, { rot: i % 4 });
+};
+stack('tyre', -4.9, 24.95, 3, 0.62, 0.62, 0.16); // by the gate
+stack('tyre', 4.2, 24.95, 2, 0.62, 0.62, 0.16);
+stack('tyre', 11.9, -2.2, 2, 0.62, 0.62, 0.16); // east yard
+stack('tyre', -20.9, 6.3, 2, 0.62, 0.62, 0.16); // west yard
+B.prop('tyre', -21.3, 7.05, 0.62, 0.62, 0.16);
+stack('tyre', 24.7, 20.4, 2, 0.62, 0.62, 0.16); // south-east corner
+B.prop('tyre', 24.05, 20.9, 0.62, 0.62, 0.16);
+for (const [x, z] of [[-6.3, -4.8], [-6.25, -4.1], [21.3, -2.9], [21.25, -2.1], [21.95, -2.5], [-13.6, 24.7], [-12.9, 24.85], [21.2, 24.8], [21.9, 24.9], [6.3, -13.2], [8.6, -10.4], [-22.5, 6], [-23.2, 6.2], [11, -12], [11.7, -11.6], [18.9, 14.8]] as const) B.prop('steelbarrel', x, z, 0.64, 0.64, 0.93);
+B.prop('pallet', -14.2, -2.6, 1.2, 1.0, 0.45);
+B.prop('boxstack', -14.3, -0.9, 0.9, 0.8, 1.1);
+B.prop('pallet', 15.2, 10.2, 1.2, 1.0, 0.45);
+B.prop('ammocrate', 15.2, 10.2, 1.0, 0.7, 0.6, 0.45);
+B.prop('pallet', -16.5, 22.8, 1.2, 1.0, 0.45);
+B.prop('crate', -16.4, 22.8, 0.9, 0.9, 0.9, 0.45);
+B.prop('crate', -17.9, 23.7, 1.0, 1.0, 1.0);
+for (const [x, z] of [[-5.45, 19.4], [-5.4, 20.0], [13.55, 18.7], [13.5, 19.35], [-25.2, 9.2], [-25.15, 9.85], [20.4, 20.6], [24.9, -9.0], [24.8, -8.4]] as const) B.prop('trashbag', x, z, 0.55, 0.5, 0.55, 0, { rot: Math.round(x * 3 + z) & 3 });
+B.prop('utilitybox', -5.6, 15.7, 0.45, 0.55, 1.12);
+B.prop('utilitybox', -25.4, 8, 0.45, 0.55, 1.12);
+B.prop('utilitybox', 18.6, 13.6, 0.55, 0.45, 1.12);
+B.prop('utilitybox', -15.9, -11.6, 0.55, 0.45, 1.12);
+for (const [x, z] of [[15.2, 20.42], [15.62, 20.44], [-10.4, 20.42]] as const) B.prop('propane', x, z, 0.34, 0.34, 0.55);
+for (const [x, z, s] of [
+  [-25.2, -8.5, 1],
+  [-25.2, 1.5, 1.1],
+  [-25.2, 13.5, 1],
+  [-25.1, 21.8, 0.9],
+  [-21, 25.2, 1],
+  [-15.2, 25.2, 1],
+  [11.5, 25.2, 0.9],
+  [22.9, 25.2, 0.8],
+  [25.2, 1.2, 1],
+  [25.2, 15.5, 1],
+  [25.2, -6.4, 1],
+  [-5.5, -25.2, 0.9],
+  [5.2, -25.2, 1],
+  [6.6, -25.15, 0.8],
+  [-22.8, -16, 0.9],
+  [22.8, -14, 0.9],
+] as const) {
+  B.prop('shrub', x, z, 0.9 * s, 0.9 * s, 0.6 * s, 0, { solid: false });
+}
+
 // command post
 B.prop('desk', -11.2, -20.5, 0.9, 1.8, 1.15);
 B.prop('chair', -12.2, -20.5, 0.5, 0.5, 0.9);
@@ -146,9 +306,7 @@ B.prop('crate', -17, -21.3, 0.9, 0.9, 0.9);
 B.prop('workbench', 21.4, -12.5, 0.7, 1.6, 0.95);
 B.prop('shelf', 10.6, -20.6, 0.5, 1.6, 2.0);
 B.prop('locker', 13.5, -21.4, 1.4, 0.5, 1.9, 0, { color: 0x5a3a2a });
-B.prop('drum', 11, -12, 0.6, 0.6, 0.9);
-B.prop('drum', 11.7, -11.6, 0.6, 0.6, 0.9);
-B.prop('tires', 11.2, -15.5, 0.8, 0.8, 0.7);
+stack('tyre', 11.2, -15.5, 2, 0.62, 0.62, 0.16);
 // guard shack + shed
 B.prop('desk', -10.4, 18.5, 0.7, 1.4, 1.15);
 B.prop('chair', -9.5, 18.5, 0.5, 0.5, 0.9);
@@ -157,7 +315,7 @@ B.prop('shelf', 19.5, 17, 0.45, 2.4, 2.0);
 B.prop('crate', 15, 19.2, 1.0, 1.0, 1.0);
 B.prop('crate', 16.2, 19.3, 0.8, 0.8, 0.8);
 B.prop('boxstack', 15.2, 14.9, 0.9, 0.8, 1.1);
-B.prop('drum', 18.9, 14.8, 0.6, 0.6, 0.9);
+
 
 // ------------------------------------------------------------------ lights
 B.light(-13, 2.9, -17, WARM, 2.6); // command post
@@ -165,18 +323,106 @@ B.light(-19, 2.9, -17, WARM, 2.0, 1);
 B.light(16, 2.9, -16, COOL, 3.2, 1); // garage
 B.light(-8.5, 2.7, 17.5, WARM, 2.2); // guard shack
 B.light(17, 2.7, 17, COOL, 1.8, 2); // shed
-B.light(-18, 2.6, -11.6, COOL, 3, 0, { kind: 'bulb' }); // door lamps
-B.light(-9.6, 2.6, -17, COOL, 3, 0, { kind: 'bulb' });
-B.light(9.6, 2.6, -18, COOL, 3, 0, { kind: 'bulb' });
-B.light(16, 3.3, -9.6, COOL, 4, 0, { kind: 'bulb' });
-B.light(-5.6, 2.4, 17.5, WARM, 2.4, 0, { kind: 'bulb' });
-B.light(13.6, 2.4, 17, WARM, 2.4, 0, { kind: 'bulb' });
+/** Bulkhead lamp on a bracket arm: (dx, dz) is the wall's outward normal. */
+const wallLamp = (x: number, y: number, z: number, dx: number, dz: number, color: number, intensity: number, flicker: 0 | 1 | 2 = 0): void => {
+  B.light(x, y, z, color, intensity, flicker, { kind: 'wall', dir: [dx, dz] });
+};
+// practicals over the doors
+wallLamp(-18, 2.6, -11.51, 0, 1, COOL, 3);
+wallLamp(-9.51, 2.6, -17, 1, 0, COOL, 3);
+wallLamp(9.51, 2.6, -18, -1, 0, COOL, 3);
+wallLamp(16, 3.3, -9.51, 0, 1, COOL, 4);
+wallLamp(-5.51, 2.4, 17.5, 1, 0, WARM, 2.4);
+wallLamp(13.51, 2.4, 17, -1, 0, WARM, 2.4);
+// sodium lamps on the perimeter pillars
+for (const [x, z, dx, dz] of [[-25.41, -14, 1, 0], [-25.41, 0, 1, 0], [-25.41, 14, 1, 0], [25.41, -14, -1, 0], [25.41, 2, -1, 0], [25.41, 18, -1, 0], [-14, -25.41, 0, 1], [6, -25.41, 0, 1], [-14, 25.41, 0, -1], [14, 25.41, 0, -1]] as const) {
+  wallLamp(x, 2.9, z, dx, dz, SODIUM, 3.2, 1);
+}
+// the gate posts
+wallLamp(-3.45, 3.3, 25.21, 0, -1, WARM, 4.5);
+wallLamp(3.45, 3.3, 25.21, 0, -1, WARM, 4.5);
+// sodium street lamps over the yards
 B.light(-6, 5.6, 12, SODIUM, 32, 0, { kind: 'street', dir: [0.7, -0.7] });
 B.light(6, 5.6, 4, SODIUM, 32, 1, { kind: 'street', dir: [-0.7, 0.7] });
 B.light(-20, 5.6, -4, SODIUM, 32, 0, { kind: 'street', dir: [1, 0] });
 B.light(20, 5.6, -7, SODIUM, 32, 2, { kind: 'street', dir: [-1, 0] });
 B.light(4.5, 5.6, -9.5, SODIUM, 32, 0, { kind: 'street', dir: [-0.7, 0.7] });
 B.light(-14, 5.6, 10, SODIUM, 32, 1, { kind: 'street', dir: [0.7, -0.7] });
+// floodlight towers (the prop is the visible lamp; these are the light it throws)
+B.light(5.2, 4.6, 22.9, 0xe6eeff, 26, 0, { kind: 'none' });
+B.light(-21, 4.6, -5.6, 0xe6eeff, 22, 0, { kind: 'none' });
+B.light(21, 4.6, -5.6, 0xe6eeff, 22, 0, { kind: 'none' });
+
+// ------------------------------------------------------------------ dressing
+/** Printed notice on a wall face. */
+const poster = (art: PosterArt, x: number, y: number, z: number, axis: 'x' | 'z', face: 1 | -1, w = 0.6, h = 1.2): void => {
+  B.decor.push({ kind: 'poster', art, x, y, z, axis, face, w, h });
+};
+/** Ground decal: `w` across, `d` along its own length (rotated by `rot` radians about the vertical). */
+const decal = (sprite: DecalSprite, x: number, z: number, w: number, d: number, rot = 0): void => {
+  B.decor.push({ kind: 'decal', sprite, x, z, w, d, rot });
+};
+// faded road markings
+for (const z of [22.5, 11, 5, -1, -7]) decal('dash', 0, z, 0.16, 3);
+for (const z of [22, 15, 8, 1, -6]) {
+  decal('edge', -2.72, z, 0.13, 6);
+  decal('edge', 2.72, z, 0.13, 6);
+}
+decal('stop', 0, 23.4, 2.6, 1.3);
+decal('hatch', 0, 17.8, 5.4, 2.6);
+decal('arrow', 1.4, 13.2, 0.9, 1.8);
+decal('arrow', -1.4, 2.6, 0.9, 1.8);
+decal('crossing', 0, -10.4, 5.4, 3);
+for (const x of [12.5, 14.5, 16.5, 18.5, 20.5]) decal('bay', x, -6.9, 0.13, 5);
+// tyre tracks: up the road from the gate, into the west yard, across the apron to the garage
+decal('tracks', 0.9, 21, 1.9, 7);
+decal('tracks', -0.8, 13.2, 1.9, 8, 0.05);
+decal('tracks', -3.6, 9.4, 1.9, 5.4, -2.27);
+decal('tracks', 12.4, -9.3, 1.9, 7, 1.71);
+decal('tracks', -2.2, -13.6, 1.9, 6, 0.9);
+// cracks
+decal('crack1', -1.2, 7.5, 3, 1.5, 0.3);
+decal('crack2', 1.6, 18.6, 2.6, 1.3, -0.5);
+decal('crack1', 0.4, -3.6, 3.2, 1.6, 1.2);
+decal('crack2', -1.7, 21.3, 2.8, 1.4, 2.2);
+decal('crack2', 5.2, -15, 3.4, 1.7, 0.2);
+decal('crack1', -6.2, -14.2, 3, 1.5, -0.4);
+decal('crack1', 14.6, -6.6, 3, 1.5, 1.4);
+// oil under the vehicles and on the road
+decal('oil1', -5.4, 7.8, 1.7, 1.7);
+decal('oil2', 9.6, -3.3, 1.9, 1.5, 0.4);
+decal('oil1', -18.3, 3.9, 1.5, 1.5, 1.1);
+decal('oil2', 18.3, -17.8, 1.5, 1.5);
+decal('oil1', 22.3, 8.8, 1.6, 1.6, 2);
+decal('oil2', 1.2, 1.4, 1.3, 1.3);
+decal('oil1', -5.5, -16.2, 1.5, 1.5, 0.7);
+// standing water
+decal('puddle1', 1.6, 9.8, 2.4, 1.7);
+decal('puddle2', -1.7, 15.2, 2, 1.5, 0.6);
+decal('puddle1', 0.8, -6.2, 2.8, 1.8, 2.4);
+decal('puddle2', -13.6, 5.2, 3, 2.2);
+decal('puddle1', 14.4, -1.3, 2.4, 1.8, 1.3);
+decal('puddle2', 19.8, 9.6, 2.6, 2);
+decal('puddle1', 3.4, -13.4, 2.2, 1.7, 0.5);
+decal('puddle2', -19, 20.4, 3.2, 2.4, 2.8);
+decal('puddle1', 9.4, 21.6, 2.4, 1.8, 1.9);
+// covers
+decal('manhole', 1.3, 2.8, 0.9, 0.9);
+decal('manhole', -1.2, -8.4, 0.9, 0.9, 0.5);
+decal('manhole', -6.6, -13.6, 0.9, 0.9);
+decal('drain', 2.72, 6, 0.45, 0.6);
+decal('drain', -2.72, 12.5, 0.45, 0.6);
+decal('drain', 2.72, -4, 0.45, 0.6);
+// dirt washed off the road and out of the corners
+decal('dirt1', -2.5, 3.8, 2.2, 2.2);
+decal('dirt2', 2.4, 20.3, 2.2, 2.2, 1);
+decal('dirt1', -2.4, -9.6, 2.2, 2.2, 2);
+decal('dirt2', -24.4, 3, 3, 3);
+decal('dirt1', 24.2, 14.4, 2.6, 2.6, 0.8);
+decal('dirt2', -9, 12.4, 2.8, 2.8, 1.7);
+decal('dirt1', 8.2, -0.8, 2.4, 2.4, 0.3);
+decal('dirt2', -5.5, 24.2, 2.4, 2.4, 2.6);
+
 B.decor.push(
   { kind: 'spot', x: 2.3, y: 7.3, z: -15.1, yaw0: Math.PI - 1.0, yaw1: Math.PI + 1.0, speed: 0.32, phase: 0, pitch: -0.3 },
   { kind: 'spot', x: 10.1, y: 3.6, z: -10.1, yaw0: 1.9, yaw1: 3.3, speed: 0.26, phase: 1.7, pitch: -0.2 },
@@ -185,11 +431,8 @@ B.decor.push(
   { kind: 'sign', text: 'CHECKPOINT', x: -8.5, y: 2.45, z: 14.84, axis: 'x', face: -1, w: 2.2, h: 0.34 },
   { kind: 'sign', text: 'MOTOR POOL', x: 16, y: 2.72, z: -9.84, axis: 'x', face: 1, w: 2.4, h: 0.3 },
   { kind: 'sign', text: 'HQ', x: -9.84, y: 2.6, z: -14.5, axis: 'z', face: 1, w: 0.8, h: 0.4 },
-  { kind: 'bush', x: -24.6, z: 14, s: 1.3 },
-  { kind: 'bush', x: -24.4, z: -22.5, s: 1.5 },
-  { kind: 'bush', x: 24.6, z: 22.5, s: 1.4 },
-  { kind: 'bush', x: 24.5, z: -24, s: 1.2 },
-  { kind: 'bush', x: -5.5, z: -24.6, s: 1.2 },
+  { kind: 'sign', text: 'GATE 2', x: -6.3, y: 2.55, z: 25.75, axis: 'x', face: -1, w: 1.8, h: 0.45 },
+  { kind: 'skyline', seed: 77, trees: 44, blocks: 14, keepOut: [[33, -33, 8]] },
   { kind: 'clutter', x: 9.2, z: -21.2 },
   { kind: 'clutter', x: -21.3, z: -21.2 },
   { kind: 'clutter', x: -6.6, z: 19.4 },
@@ -201,6 +444,25 @@ B.decor.push(
   { kind: 'exfil', x: 23.4, y: 0, z: 23.4 },
   { kind: 'exfil', x: -23.4, y: 0, z: 23.4 },
 );
+// perimeter notices (between the pillars, which stand every 4 m)
+poster('restricted', -8.2, 1.7, 25.75, 'x', -1);
+poster('curfew', 8, 1.7, 25.75, 'x', -1);
+poster('notice', -25.75, 1.7, 5.2, 'z', 1);
+poster('hardhat', -25.75, 1.7, -1.6, 'z', 1);
+poster('nosmoking', -25.75, 1.7, 17.4, 'z', 1);
+poster('speed', 25.75, 1.7, 3.4, 'z', -1);
+poster('keepclear', 25.75, 1.7, -9.8, 'z', -1);
+poster('restricted', 25.75, 1.7, 21.4, 'z', -1);
+poster('notice', 7.8, 1.7, -25.75, 'x', 1);
+// on the buildings
+poster('restricted', -16.2, 1.9, -11.85, 'x', 1);
+poster('notice', -11.6, 1.7, -11.85, 'x', 1);
+poster('curfew', -9.85, 1.7, -14.2, 'z', 1);
+poster('hardhat', 20.2, 1.7, -9.85, 'x', 1);
+poster('speed', 9.85, 1.7, -15.4, 'z', -1);
+poster('gate', -7, 1.6, 14.85, 'x', -1);
+poster('nosmoking', 15.5, 1.6, 13.85, 'x', -1);
+poster('hardhat', 13.85, 1.6, 15.2, 'z', -1);
 
 // ------------------------------------------------------------------ navigation
 const N = (id: number, x: number, z: number, links: number[], y = 0): void => B.node(id, x, z, links, y);

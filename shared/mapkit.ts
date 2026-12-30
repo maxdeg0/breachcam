@@ -68,6 +68,18 @@ export interface StairOpts {
 
 export type Rect = [number, number, number, number];
 
+/**
+ * The generated vehicle models (public/assets/models/tripo/<file>.glb), measured from the files: every
+ * one is normalised to a length of 1 along X with the nose toward +X. `length` is the real-world length
+ * the model is drawn at; height and width follow from the model's own proportions, so the collision box
+ * and the mesh always agree. `scripts/check-maps.ts` re-reads the GLBs and verifies these numbers.
+ */
+export const VEHICLE_MODELS = {
+  milpickup: { file: 'military_pickup', length: 5.0, height: 0.42, width: 0.46 },
+  armoredsuv: { file: 'armored_suv', length: 4.8, height: 0.46, width: 0.5 },
+} as const;
+export type VehicleKind = keyof typeof VEHICLE_MODELS;
+
 export class MapBuilder {
   readonly boxes: Box[] = [];
   readonly doors: DoorDef[] = [];
@@ -237,6 +249,18 @@ export class MapBuilder {
   // ------------------------------------------------------------------ contents
   prop(kind: PropKind, x: number, z: number, w: number, d: number, h: number, y0 = 0, extra: Partial<PropDef> = {}): PropDef {
     const p: PropDef = { kind, x, z, w, d, h, y0, ...extra };
+    this.props.push(p);
+    return p;
+  }
+
+  /** Real vehicle model parked on the ground. `rot` (quarter turns) picks the way the nose points: 0 = +Z, 1 = +X, 2 = -Z, 3 = -X. */
+  vehicle(kind: VehicleKind, x: number, z: number, rot: 0 | 1 | 2 | 3 = 0, extra: Partial<PropDef> = {}): PropDef {
+    const m = VEHICLE_MODELS[kind];
+    const alongX = rot % 2 === 1;
+    const width = m.length * m.width; // the model is normalised to a length of 1
+    const w = alongX ? m.length : width;
+    const d = alongX ? width : m.length;
+    const p: PropDef = { kind, x, z, w: Math.round(w * 100) / 100, d: Math.round(d * 100) / 100, h: Math.round(m.length * m.height * 100) / 100, y0: 0, rot, ...extra };
     this.props.push(p);
     return p;
   }
