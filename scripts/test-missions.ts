@@ -387,6 +387,8 @@ function makePlayer(id: number, username: string): PlayerState {
     shotsHit: 0,
     rescued: false,
     damageTaken: 0,
+    team: 0,
+    bot: false,
   };
 }
 
@@ -591,7 +593,7 @@ function migrationCheck(tmp: string): void {
   check('existing rows survive the upgrade', p.username === 'OldTimer' && p.kills === 41 && p.wins === 7 && m.room_code === 'ABCDE' && m.status === 'ended' && mp.kills === 41);
   const tables = (db.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all() as { name: string }[]).map((r) => r.name);
   check('campaign tables are added', ['player_progress', 'mission_progress', 'mission_awards'].every((t) => tables.includes(t)));
-  check('re-opening the migrated database is a no-op', (openDatabase(dbPath).prepare('PRAGMA user_version').get() as { user_version: number }).user_version === 2);
+  check('re-opening the migrated database is a no-op', (openDatabase(dbPath).prepare('PRAGMA user_version').get() as { user_version: number }).user_version >= 2);
   const pr = new ProgressRepo(db);
   const oldRow = new Repo(db).getPlayer('OldTimer')!;
   check('an existing operator starts at level 1 with no missions done', pr.progress(oldRow.id).level === 1 && pr.progress(oldRow.id).xp === 0 && pr.progress(oldRow.id).missions.every((x) => !x.completed));

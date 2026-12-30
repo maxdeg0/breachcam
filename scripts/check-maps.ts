@@ -339,8 +339,8 @@ async function serverChecks(): Promise<void> {
       check(`both clients are told to load "${id}"`, msA.map === id && msB.map === id && msA.matchId === msB.matchId);
       const map = MAPS[id]!;
       const upper = map.nav.some((nd) => nd.y > 2);
-      check('spawn, hostage and enemy positions carry their floor height', msA.players.every((p) => p.pos.length === 3 && p.pos[1] === map.spawns[0]!.pos[1]) && msA.hostage.pos[1] === map.hostage.pos[1] && msA.enemies.every((e) => e.pos[1] === map.enemies[e.id - 1]!.pos[1]));
-      const top = Math.max(...msA.enemies.map((e) => e.pos[1]), msA.hostage.pos[1]);
+      check('spawn, hostage and enemy positions carry their floor height', msA.players.every((p) => p.pos.length === 3 && p.pos[1] === map.spawns[0]!.pos[1]) && msA.hostage?.pos[1] === map.hostage.pos[1] && msA.enemies.every((e) => e.pos[1] === map.enemies[e.id - 1]!.pos[1]));
+      const top = Math.max(...msA.enemies.map((e) => e.pos[1]), msA.hostage?.pos[1] ?? 0);
       if (upper) check('the match really has a second level', top > 2, `hostile posts up to y=${top}`);
       await a.wait('snapshot');
 

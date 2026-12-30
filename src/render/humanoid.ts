@@ -104,23 +104,28 @@ function mesh(parent: THREE.Object3D, geo: THREE.BufferGeometry, mat: THREE.Mate
 const box = (parent: THREE.Object3D, mat: THREE.Material, sx: number, sy: number, sz: number, x: number, y: number, z: number): THREE.Mesh =>
   mesh(parent, new THREE.BoxGeometry(sx, sy, sz), mat, x, y, z);
 
-function callsignSprite(name: string): THREE.Sprite {
+/** Name tag above an operator's head: blue for a team-mate, red for an enemy, green for the neutral classic mode. */
+export type TagTone = 'ally' | 'enemy' | 'neutral';
+const TAG_COLORS: Record<TagTone, string> = { ally: '#8fd0ff', enemy: '#ff7466', neutral: '#d7ffe0' };
+
+function callsignSprite(name: string, tone: TagTone = 'neutral'): THREE.Sprite {
   const c = document.createElement('canvas');
   c.width = 256;
   c.height = 64;
   const ctx = c.getContext('2d')!;
-  ctx.font = '600 30px ui-monospace, Menlo, Consolas, monospace';
+  ctx.font = '600 28px ui-monospace, Menlo, Consolas, monospace';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  ctx.fillStyle = 'rgba(0,0,0,0.55)';
-  ctx.fillRect(8, 10, 240, 44);
-  ctx.fillStyle = '#d7ffe0';
-  ctx.fillText(name.toUpperCase(), 128, 33);
+  ctx.fillStyle = 'rgba(0,0,0,0.6)';
+  ctx.fillRect(4, 10, 248, 44);
+  ctx.fillStyle = TAG_COLORS[tone];
+  ctx.fillRect(4, 10, 6, 44); // team colour tab
+  ctx.fillText(name.toUpperCase(), 130, 33, 232);
   const tex = new THREE.CanvasTexture(c);
   tex.colorSpace = THREE.SRGBColorSpace;
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, transparent: true, depthWrite: false, fog: false }));
-  s.scale.set(0.95, 0.24, 1);
-  s.position.y = 2.12;
+  s.scale.set(1.05, 0.26, 1);
+  s.position.y = 2.14;
   return s;
 }
 
@@ -183,6 +188,7 @@ class Figure {
   constructor(
     private readonly kind: HumanoidKind,
     callsign?: string,
+    tone: TagTone = 'neutral',
   ) {
     const m = mats();
     const { root, pivot, stand, body, head, rig, gun } = this;
@@ -320,7 +326,7 @@ class Figure {
       rig.add(this.muzzle);
     }
 
-    if (callsign) root.add(callsignSprite(callsign));
+    if (callsign) root.add(callsignSprite(callsign, tone));
     this.attach();
     live.add(this);
   }
@@ -570,8 +576,8 @@ class Figure {
   }
 }
 
-export function buildHumanoid(kind: HumanoidKind, callsign?: string): Humanoid {
-  const f = new Figure(kind, callsign);
+export function buildHumanoid(kind: HumanoidKind, callsign?: string, tone: TagTone = 'neutral'): Humanoid {
+  const f = new Figure(kind, callsign, tone);
   return {
     root: f.root,
     muzzle: f.muzzle,

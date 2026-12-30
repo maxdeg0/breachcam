@@ -49,6 +49,8 @@ function makePlayer(row: PlayerRow): PlayerState {
     shotsHit: 0,
     rescued: false,
     damageTaken: 0,
+    team: 0,
+    bot: false,
   };
 }
 
@@ -63,6 +65,8 @@ const ERRORS: Record<string, string> = {
   ROOM_NOT_FOUND: 'No room with that code.',
   ROOM_FULL: 'That room is full.',
   ROOM_LOCKED: 'That match is already in progress.',
+  ROOM_CLOSED: 'That round has ended. Ask the host for a rematch.',
+  BAD_MODE: 'Unknown game mode.',
   BAD_MISSION: 'Unknown mission.',
   MISSION_LOCKED: 'Complete the previous mission to unlock this one.',
 };
@@ -90,6 +94,27 @@ export class WsServer {
         c.ws.ping();
       }
     }, 15000);
+    // room lists are pushed: whenever a room changes, and twice a second for the players-online count
+    lobbies.onChange = () => this.scheduleLobbyList();
+    this.lobbyTimer = setInterval(() => this.pushLobbyList(), 2000);
+  }
+
+  private lobbyTimer: NodeJS.Timeout | null = null;
+  private lobbyPush: NodeJS.Timeout | null = null;
+
+  private scheduleLobbyList(): void {
+    if (this.lobbyPush) return;
+    this.lobbyPush = setTimeout(() => {
+      this.lobbyPush = null;
+      this.pushLobbyList();
+    }, 60);
+  }
+
+  /** Everyone connected gets the open rooms and the number of players online. */
+  private pushLobbyList(): void {
+    const msg: ServerMsg = { t: 'lobby_list', lobbies: this.lobbies.lobbyInfo(), online: this.online };
+    const text = JSON.stringify(msg);
+    for (const c of this.conns) if (c.player && c.ws.readyState === 1) c.ws.send(text);
   }
 
   get online(): number {
@@ -126,6 +151,7 @@ export class WsServer {
         if (this.byPlayer.get(c.player.id) === c) this.byPlayer.delete(c.player.id);
       }
       this.conns.delete(c);
+      this.scheduleLobbyList();
     });
     ws.on('error', () => ws.terminate());
   }
@@ -171,6 +197,7 @@ export class WsServer {
         cfg: { tick: CONFIG.tickRate, snap: CONFIG.snapRate, maxPlayers: CONFIG.maxPlayers },
         serverTime: now,
       });
+      this.scheduleLobbyList();
       return;
     }
 
@@ -180,7 +207,7 @@ export class WsServer {
       return;
     }
     const p = c.player;
-    if (p && (m.t === 'lobby_create' || m.t === 'lobby_join' || m.t === 'lobby_leave' || m.t === 'lobby_start' || m.t === 'lobby_quickjoin' || m.t === 'lobby_setmap' || m.t === 'lobby_return')) {
+    if (p && (m.t === 'lobby_create' || m.t === 'lobby_join' || m.t === 'lobby_leave' || m.t === 'lobby_start' || m.t === 'lobby_quickjoin' || m.t === 'lobby_setmap' || m.t === 'lobby_setmode' || m.t === 'lobby_rematch' || m.t === 'lobby_return')) {
       console.log('[session] ' + new Date().toISOString() + ' ' + p.username + ' ' + m.t + (p.roomCode ? ' room=' + p.roomCode : ''));
     }
     switch (m.t) {
@@ -189,7 +216,7 @@ export class WsServer {
         break;
       case 'lobby_create':
         this.lobbies.leave(p);
-        this.lobbies.create(p, m.map, m.code);
+        this.lobbies.create(p, m.map, m.code, null, m.mode ?? 'classic');
         break;
       case 'lobby_join': {
         this.lobbies.leave(p);
@@ -199,10 +226,20 @@ export class WsServer {
       }
       case 'lobby_quickjoin':
         this.lobbies.leave(p);
-        this.lobbies.quickJoin(p, m.map);
+        this.lobbies.quickJoin(p, m.map, m.mode ?? 'classic');
         break;
       case 'lobby_setmap': {
         const err = this.lobbies.setMap(p, m.map);
+        if (err) this.error(c, err);
+        break;
+      }
+      case 'lobby_setmode': {
+        const err = this.lobbies.setMode(p, m.mode);
+        if (err) this.error(c, err);
+        break;
+      }
+      case 'lobby_rematch': {
+        const err = this.lobbies.rematch(p);
         if (err) this.error(c, err);
         break;
       }
@@ -214,7 +251,7 @@ export class WsServer {
       case 'lobby_leave':
         this.lobbies.leave(p);
         this.sendRaw(c, { t: 'lobby_left' });
-        this.sendRaw(c, { t: 'lobby_list', lobbies: this.lobbies.lobbyInfo() });
+        this.pushLobbyList();
         break;
       case 'lobby_start': {
         const err = this.lobbies.start(p);
@@ -228,7 +265,7 @@ export class WsServer {
         break;
       }
       case 'lobby_list':
-        this.sendRaw(c, { t: 'lobby_list', lobbies: this.lobbies.lobbyInfo() });
+        this.sendRaw(c, { t: 'lobby_list', lobbies: this.lobbies.lobbyInfo(), online: this.online });
         break;
       case 'lobby_return':
         this.lobbies.returnToLobby(p);
@@ -254,6 +291,8 @@ export class WsServer {
 
   closeAll(): void {
     clearInterval(this.heartbeat);
+    if (this.lobbyTimer) clearInterval(this.lobbyTimer);
+    if (this.lobbyPush) clearTimeout(this.lobbyPush);
     for (const c of this.conns) c.ws.close(4001, 'server shutting down');
     this.wss.close();
   }

@@ -75,6 +75,72 @@ export const F_DEAD = 32;
 
 export const ENEMY_STATE = { IDLE: 0, PATROL: 1, ALERT: 2, CHASE: 3, ATTACK: 4, DEAD: 5 } as const;
 
+// ---------------------------------------------------------------- multiplayer modes
+/** Team index: Blue is always the human side in co-op (hostiles are the "other" side). */
+export const TEAM_BLUE = 0;
+export const TEAM_RED = 1;
+export const TEAM_NAMES = ['BLUE', 'RED'] as const;
+
+export const TDM = {
+  /** Operators per team (humans + bots). */
+  teamSize: 4,
+  killLimit: 20,
+  timeLimitMs: 6 * 60 * 1000,
+} as const;
+
+export const COOP = {
+  /** Humans + allied bots on the rescue team. */
+  squadSize: 4,
+  timeLimitMs: 15 * 60 * 1000,
+} as const;
+
+/** AI operators that fill the empty slots of a multiplayer room. */
+export const BOT = {
+  speed: 4.3,
+  fightSpeed: 2.6,
+  sightRange: 34,
+  reactionMs: 600,
+  burst: 3,
+  shotIntervalMs: 140,
+  burstPauseMinMs: 650,
+  burstPauseMaxMs: 1400,
+  magSize: 30,
+  reloadMs: 2200,
+  /** Aim error (radians, uniform ±) on top of the tracking error. */
+  spread: 0.05,
+  /** Damage against operators (three body hits do not kill: a lone tester should survive a while). */
+  dmgHead: 60,
+  dmgTorso: 20,
+  dmgLegs: 13,
+  /** Health fraction below which a bot in a fight runs for cover. */
+  coverHp: 0.5,
+  thinkTicks: 5,
+  respawnMs: 5000,
+  /** How far ahead of the humans an allied bot may push on its own (co-op). */
+  leash: 18,
+} as const;
+
+export const BOT_NAMES = [
+  'RAVEN',
+  'GHOST',
+  'COBRA',
+  'JACKAL',
+  'NOMAD',
+  'TITAN',
+  'WRAITH',
+  'FALCON',
+  'ONYX',
+  'RAPTOR',
+  'DELTA',
+  'ECHO',
+  'SIERRA',
+  'KILO',
+  'VECTOR',
+  'HAVOC',
+  'ATLAS',
+  'BISHOP',
+] as const;
+
 export const USERNAME_RE = /^[A-Za-z0-9_-]{2,16}$/;
 export const ROOM_CODE_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 export const ROOM_CODE_LEN = 5;

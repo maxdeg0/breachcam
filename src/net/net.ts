@@ -167,6 +167,9 @@ export interface Sample {
   pitch: number;
   a: number; // players: flags | enemies: state
   b: number; // hp
+  kills: number; // players only
+  deaths: number;
+  team: number;
 }
 
 class Track {
@@ -182,6 +185,9 @@ export class RemoteWorld {
   readonly enemies = new Map<number, Track>();
   readonly me = { hp: 100, ammo: 30, reserve: 90, reload: 0 };
   hostage = { state: 0, progress: 0, by: -1 };
+  /** Team scores (team deathmatch) and the time left on the match clock, from the latest snapshot. */
+  scores: [number, number] | null = null;
+  timeLeftMs = 0;
   snapsPerSec = 0;
   private lastSnapAt = 0;
   private snapCount = 0;
@@ -189,6 +195,8 @@ export class RemoteWorld {
   clear(): void {
     this.players.clear();
     this.enemies.clear();
+    this.scores = null;
+    this.timeLeftMs = 0;
   }
 
   ingest(m: Extract<ServerMsg, { t: 'snapshot' }>): void {
@@ -198,7 +206,7 @@ export class RemoteWorld {
       seenP.add(id);
       let t = this.players.get(id);
       if (!t) this.players.set(id, (t = new Track()));
-      t.push({ ts: m.ts, x: r[PS.X]!, y: r[PS.Y]!, z: r[PS.Z]!, yaw: r[PS.YAW]!, pitch: r[PS.PITCH]!, a: r[PS.FLAGS]!, b: r[PS.HP]! });
+      t.push({ ts: m.ts, x: r[PS.X]!, y: r[PS.Y]!, z: r[PS.Z]!, yaw: r[PS.YAW]!, pitch: r[PS.PITCH]!, a: r[PS.FLAGS]!, b: r[PS.HP]!, kills: r[PS.K] ?? 0, deaths: r[PS.D] ?? 0, team: r[PS.TEAM] ?? 0 });
     }
     const seenE = new Set<number>();
     for (const r of m.es) {
@@ -206,7 +214,7 @@ export class RemoteWorld {
       seenE.add(id);
       let t = this.enemies.get(id);
       if (!t) this.enemies.set(id, (t = new Track()));
-      t.push({ ts: m.ts, x: r[ES.X]!, y: r[ES.Y]!, z: r[ES.Z]!, yaw: r[ES.YAW]!, pitch: 0, a: r[ES.STATE]!, b: r[ES.HP]! });
+      t.push({ ts: m.ts, x: r[ES.X]!, y: r[ES.Y]!, z: r[ES.Z]!, yaw: r[ES.YAW]!, pitch: 0, a: r[ES.STATE]!, b: r[ES.HP]!, kills: 0, deaths: 0, team: 0 });
     }
     for (const id of this.players.keys()) if (!seenP.has(id)) this.players.delete(id);
     for (const id of this.enemies.keys()) if (!seenE.has(id)) this.enemies.delete(id);
@@ -215,6 +223,8 @@ export class RemoteWorld {
     this.me.reserve = m.me.reserve;
     this.me.reload = m.me.reload;
     this.hostage = { state: m.h[HS.STATE]!, progress: m.h[HS.PROGRESS]!, by: m.h[HS.BY]! };
+    this.scores = m.sc ?? null;
+    this.timeLeftMs = m.tl ?? 0;
     const now = performance.now();
     this.snapCount++;
     if (now - this.lastSnapAt >= 1000) {
@@ -241,6 +251,9 @@ export class RemoteWorld {
       out.pitch = b.pitch;
       out.a = b.a;
       out.b = b.b;
+      out.kills = b.kills;
+      out.deaths = b.deaths;
+      out.team = b.team;
       return true;
     }
     const k = (ts - a.ts) / Math.max(1, b.ts - a.ts);
@@ -252,6 +265,9 @@ export class RemoteWorld {
     out.pitch = lerp(a.pitch, b.pitch, k);
     out.a = b.a;
     out.b = b.b;
+    out.kills = b.kills;
+    out.deaths = b.deaths;
+    out.team = b.team;
     return true;
   }
 }

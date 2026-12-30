@@ -17,6 +17,9 @@ export class Hud {
         <div class="obj-sub" id="h-room">ROOM -----</div>
         <div class="mission hidden" id="h-mission"><div class="m-op" id="h-mop"></div><ol class="m-objs" id="h-mobjs"></ol><div class="m-dist" id="h-mdist"></div></div></div>
       <div class="hud-tc hidden" id="h-mbar"><div class="m-time" id="h-mtime"></div><div class="m-row"><span id="h-mhost"></span><span id="h-mkit"></span></div></div>
+      <div class="tdmbar hidden" id="h-tdm"></div>
+      <button type="button" class="sbbtn hidden" id="h-sbbtn" aria-label="Toggle scoreboard">SCORES</button>
+      <div class="sb hidden" id="h-sb" role="region" aria-label="Scoreboard"></div>
       <div class="heal" id="h-heal"></div>
       <div class="hud-tr"><div class="rec"><span class="dot"></span>REC</div><div id="h-clock"></div><div class="cam">AXON-SIM // CAM 04</div>
         <div id="h-feed"></div></div>
@@ -30,7 +33,33 @@ export class Hud {
       <div class="down hidden" id="h-down">OPERATOR DOWN<span id="h-downsub">RESPAWN IN <b id="h-downt">5</b></span></div>
       <div class="count hidden" id="h-count"></div>`;
     for (const n of root.querySelectorAll<HTMLElement>('[id^="h-"]')) this.el[n.id.slice(2)] = n;
+    this.el.sbbtn!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onScoreboardButton();
+    });
     this.tick();
+  }
+
+  /** The scoreboard button was tapped (mobile: toggles the scoreboard). */
+  onScoreboardButton: () => void = () => {};
+
+  /** Team deathmatch header: team scores and the match clock (null hides it). */
+  setMatchBar(html: string | null): void {
+    this.el.tdm!.classList.toggle('hidden', html === null);
+    if (html !== null && this.el.tdm!.innerHTML !== html) this.el.tdm!.innerHTML = html;
+  }
+
+  showScoreboard(v: boolean): void {
+    this.el.sb!.classList.toggle('hidden', !v);
+  }
+
+  setScoreboard(html: string): void {
+    if (this.el.sb!.innerHTML !== html) this.el.sb!.innerHTML = html;
+  }
+
+  /** The SCORES button only makes sense where there is no Tab key. */
+  showScoreboardButton(v: boolean): void {
+    this.el.sbbtn!.classList.toggle('hidden', !v);
   }
 
   show(v: boolean): void {

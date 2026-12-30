@@ -23,6 +23,10 @@ export interface MatchRow {
   started_at: string;
   ended_at: string | null;
   winner_name: string | null;
+  /** 'legacy' (rows from before the multiplayer modes), 'campaign', 'classic', 'tdm' or 'coop'. */
+  mode: string;
+  score_blue: number | null;
+  score_red: number | null;
 }
 
 export interface MatchPlayerRow {
@@ -31,6 +35,7 @@ export interface MatchPlayerRow {
   deaths: number;
   accuracy: number;
   rescued_hostage: number;
+  team: number;
 }
 
 export interface FinalRow {
@@ -41,6 +46,7 @@ export interface FinalRow {
   shotsHit: number;
   rescued: boolean;
   won: boolean;
+  team?: number;
 }
 
 export type LeaderboardSort = 'kills' | 'wins' | 'accuracy' | 'rescues' | 'kd';
@@ -76,10 +82,10 @@ export class Repo {
     return this.getPlayer(username)!;
   }
 
-  startMatch(roomCode: string, mapName: string, playerIds: number[]): number {
+  startMatch(roomCode: string, mapName: string, playerIds: number[], mode = 'legacy'): number {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const res = this.db.prepare(`INSERT INTO matches (room_code, map_name, status) VALUES (?, ?, 'live')`).run(roomCode, mapName);
+      const res = this.db.prepare(`INSERT INTO matches (room_code, map_name, status, mode) VALUES (?, ?, 'live', ?)`).run(roomCode, mapName, mode);
       const matchId = Number(res.lastInsertRowid);
       const ins = this.db.prepare('INSERT INTO match_players (match_id, player_id) VALUES (?, ?)');
       for (const id of playerIds) ins.run(matchId, id);
@@ -91,6 +97,11 @@ export class Repo {
     }
   }
 
+  /** A human who joins a match in progress gets a row too, so the result can be stored for them. */
+  addMatchPlayer(matchId: number, playerId: number, team = 0): void {
+    this.db.prepare('INSERT INTO match_players (match_id, player_id, team) VALUES (?, ?, ?) ON CONFLICT (match_id, player_id) DO UPDATE SET team = excluded.team').run(matchId, playerId, team);
+  }
+
   addKill(matchId: number, playerId: number): void {
     this.db.prepare('UPDATE match_players SET kills = kills + 1 WHERE match_id = ? AND player_id = ?').run(matchId, playerId);
   }
@@ -99,21 +110,21 @@ export class Repo {
     this.db.prepare('UPDATE match_players SET deaths = deaths + 1 WHERE match_id = ? AND player_id = ?').run(matchId, playerId);
   }
 
-  /** Match end: per-match accuracy + career totals in one transaction. */
-  finalizeMatch(matchId: number, winnerName: string, rows: FinalRow[]): void {
+  /** Match end: per-match accuracy + career totals in one transaction (rows are real humans only). */
+  finalizeMatch(matchId: number, winnerName: string, rows: FinalRow[], scores?: [number, number]): void {
     this.db.exec('BEGIN IMMEDIATE');
     try {
-      const mp = this.db.prepare('UPDATE match_players SET kills = ?, deaths = ?, accuracy = ?, rescued_hostage = ? WHERE match_id = ? AND player_id = ?');
+      const mp = this.db.prepare('UPDATE match_players SET kills = ?, deaths = ?, accuracy = ?, rescued_hostage = ?, team = ? WHERE match_id = ? AND player_id = ?');
       const pl = this.db.prepare(
         `UPDATE players SET kills = kills + ?, deaths = deaths + ?, shots_fired = shots_fired + ?, shots_hit = shots_hit + ?,
          matches_played = matches_played + 1, wins = wins + ?, hostages_rescued = hostages_rescued + ?, updated_at = ${NOW} WHERE id = ?`,
       );
       for (const r of rows) {
         const acc = r.shotsFired > 0 ? r.shotsHit / r.shotsFired : 0;
-        mp.run(r.kills, r.deaths, acc, r.rescued ? 1 : 0, matchId, r.playerId);
+        mp.run(r.kills, r.deaths, acc, r.rescued ? 1 : 0, r.team ?? 0, matchId, r.playerId);
         pl.run(r.kills, r.deaths, r.shotsFired, r.shotsHit, r.won ? 1 : 0, r.rescued ? 1 : 0, r.playerId);
       }
-      this.db.prepare(`UPDATE matches SET status = 'ended', ended_at = ${NOW}, winner_name = ? WHERE id = ?`).run(winnerName, matchId);
+      this.db.prepare(`UPDATE matches SET status = 'ended', ended_at = ${NOW}, winner_name = ?, score_blue = ?, score_red = ? WHERE id = ?`).run(winnerName, scores ? scores[0] : null, scores ? scores[1] : null, matchId);
       this.db.exec('COMMIT');
     } catch (err) {
       this.db.exec('ROLLBACK');
@@ -146,7 +157,7 @@ export class Repo {
   matchPlayers(matchId: number): MatchPlayerRow[] {
     return this.db
       .prepare(
-        `SELECT p.username, mp.kills, mp.deaths, mp.accuracy, mp.rescued_hostage
+        `SELECT p.username, mp.kills, mp.deaths, mp.accuracy, mp.rescued_hostage, mp.team
          FROM match_players mp JOIN players p ON p.id = mp.player_id WHERE mp.match_id = ? ORDER BY mp.kills DESC, p.username ASC`,
       )
       .all(matchId) as unknown as MatchPlayerRow[];

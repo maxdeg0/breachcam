@@ -74,4 +74,13 @@ export const MIGRATIONS: string[][] = [
     `CREATE INDEX IF NOT EXISTS idx_mission_progress_mission ON mission_progress(mission_id, completed)`,
     `CREATE INDEX IF NOT EXISTS idx_mission_awards_player ON mission_awards(player_id, awarded_at DESC)`,
   ],
+  // Multiplayer modes: how a match was played and which side an operator was on. Columns are only added
+  // (existing rows keep their defaults), the tables and their data are never rebuilt.
+  [
+    `ALTER TABLE matches ADD COLUMN mode TEXT NOT NULL DEFAULT 'legacy'`,
+    `ALTER TABLE matches ADD COLUMN score_blue INTEGER`,
+    `ALTER TABLE matches ADD COLUMN score_red INTEGER`,
+    `ALTER TABLE match_players ADD COLUMN team INTEGER NOT NULL DEFAULT 0`,
+    `CREATE INDEX IF NOT EXISTS idx_matches_mode ON matches(mode, id DESC)`,
+  ],
 ];

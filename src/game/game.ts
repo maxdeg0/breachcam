@@ -1,16 +1,16 @@
 // The 3D game: scene, local operator (movement, camera rig, weapon), remote entities, frame loop.
 import * as THREE from 'three';
-import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, MATCH_TIME_LIMIT_MS, PLAYER, WEAPON } from '../../shared/constants';
+import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, MATCH_TIME_LIMIT_MS, PLAYER, TEAM_NAMES, TDM, WEAPON } from '../../shared/constants';
 import { moveCharacter, raycastBoxes, type Body } from '../../shared/collision';
 import { COMPOUND_V1, MAPS, type MapDef } from '../../shared/map';
 import { clamp, damp, dirFromYawPitch, lerp, mulberry32, wrapAngle, type Vec3 } from '../../shared/math';
-import type { MissionStart, MissionState, ServerMsg } from '../../shared/protocol';
+import type { MissionStart, MissionState, RoomMode, RosterEntry, ServerMsg } from '../../shared/protocol';
 import type { GameAudio } from '../audio/audio';
 import type { Input } from '../core/input';
 import { RemoteWorld, type NetClient, type Sample } from '../net/net';
 import { beamGeometry, beamMaterial } from '../render/beam';
 import { Fx } from '../render/fx';
-import { buildHumanoid, type Humanoid } from '../render/humanoid';
+import { buildHumanoid, type Humanoid, type TagTone } from '../render/humanoid';
 import { buildLevel, makeMaterials, type Level } from '../render/level';
 import { ExtractionBeacons, Pickups } from '../render/pickups';
 import { BodycamPass } from '../render/post';
@@ -36,7 +36,7 @@ const SENS = 0.0031;
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
-const S: Sample = { ts: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, a: 0, b: 0 };
+const S: Sample = { ts: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, a: 0, b: 0, kills: 0, deaths: 0, team: 0 };
 
 function cookieTexture(): THREE.CanvasTexture {
   // weapon-light beam profile: a crisp central hotspot, then a wide, dim spill with one faint reflector ring
@@ -102,7 +102,13 @@ export class Game {
   private readonly ops = new Map<number, Actor>();
   private readonly enemies = new Map<number, Actor>();
   private hostage: Humanoid | null = null;
-  private readonly names = new Map<number, string>();
+  /** Everybody in the match (humans and bots) by id. */
+  private readonly roster = new Map<number, RosterEntry>();
+  /** Mode of the room this match belongs to (decides teams, name-tag colours and the HUD). */
+  roomMode: RoomMode = 'classic';
+  myTeam = 0;
+  private scoreboard = false;
+  private scoreAcc = 0;
   private readonly vel = new THREE.Vector3();
   private readonly beamDir = new THREE.Vector3(0, 0, -1);
   private crouch = false;
@@ -384,17 +390,26 @@ export class Game {
       }
     });
     net.on('kill', (m) => {
-      const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-      const killer = m.victimKind === 'player' ? 'HOSTILE' : esc((this.names.get(m.killer) ?? 'OPERATOR').toUpperCase());
-      const victim = m.victimKind === 'player' ? esc((this.names.get(m.victim) ?? 'OPERATOR').toUpperCase()) : `HOSTILE-${String(m.victim).padStart(2, '0')}`;
+      const esc = (t: string): string => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+      // team-mates are blue, the other team red; hostiles keep the plain label
+      const tag = (id: number, fallback: string): string => {
+        const r = this.roster.get(id);
+        if (!r) return fallback;
+        const cls = this.roomMode === 'tdm' ? (r.team === this.myTeam ? 'ally' : 'enemy') : 'ally';
+        return `<span class="${cls}">${esc(r.username.toUpperCase())}</span>`;
+      };
+      const killer = m.killerKind === 'enemy' ? 'HOSTILE' : tag(m.killer, 'OPERATOR');
+      const victim = m.victimKind === 'enemy' ? `HOSTILE-${String(m.victim).padStart(2, '0')}` : tag(m.victim, 'OPERATOR');
       this.hud.feed(`<b>${killer}</b> ▸ ${victim}${m.headshot ? ' ◎' : ''}`);
       if (m.victimKind === 'enemy' && m.killer === net.pid) this.audio.hit(true, m.headshot);
+      else if (m.victim === net.pid && m.killerKind === 'player') this.audio.hit(true, m.headshot); // you dropped an operator
     });
+    net.on('roster', (m) => this.setRoster(m.players));
     net.on('player_event', (m) => {
       if (m.id !== net.pid) return;
       if (m.ev === 'down') {
         this.dead = true;
-        this.respawnAt = Date.now() + PLAYER.respawnMs;
+        this.respawnAt = Date.now() + (m.ms ?? PLAYER.respawnMs);
         this.view.cancelReload();
         this.audio.death();
       } else if (m.ev === 'respawn' && m.pos) {
@@ -510,23 +525,54 @@ export class Game {
     this.hud.countdown(n);
   }
 
+  private addOperator(id: number, pos: Vec3, yaw: number): void {
+    const r = this.roster.get(id);
+    // classic keeps the neutral green tag; co-op is all team-mates; team deathmatch tells the teams apart
+    const tone: TagTone = this.roomMode === 'tdm' ? (r && r.team !== this.myTeam ? 'enemy' : 'ally') : this.roomMode === 'coop' ? 'ally' : 'neutral';
+    const h = buildHumanoid('operator', r?.username ?? 'OPERATOR', tone);
+    h.root.position.set(pos[0], pos[1], pos[2]);
+    h.root.rotation.y = yaw;
+    this.scene.add(h.root);
+    this.ops.set(id, { h, crouch: 0, stride: 0 });
+  }
+
+  /** The match roster changed (somebody joined or left mid-match): add, remove and relabel the remote operators. */
+  private setRoster(list: RosterEntry[]): void {
+    const keep = new Set(list.map((p) => p.id));
+    for (const [id, a] of this.ops) {
+      if (keep.has(id)) continue;
+      this.scene.remove(a.h.root);
+      this.ops.delete(id);
+    }
+    for (const p of list) {
+      const prev = this.roster.get(p.id);
+      this.roster.set(p.id, p);
+      if (p.id === this.net.pid) {
+        this.myTeam = p.team;
+        continue;
+      }
+      if (this.ops.has(p.id) && prev && prev.team === p.team) continue;
+      const old = this.ops.get(p.id);
+      if (old) this.scene.remove(old.h.root);
+      const last = this.remote.players.get(p.id)?.samples.at(-1);
+      this.addOperator(p.id, last ? [last.x, last.y, last.z] : [this.pos.x + 1, this.pos.y, this.pos.z], last?.yaw ?? 0);
+    }
+  }
+
   private startMatch(m: Extract<ServerMsg, { t: 'match_start' }>): void {
     this.setMap(m.map); // the server decides the map: every client builds the same level
     this.clearMission();
     this.clearEntities();
     this.remote.clear();
-    this.names.clear();
+    this.roster.clear();
+    for (const p of m.players) this.roster.set(p.id, { id: p.id, username: p.username, team: p.team, bot: p.bot });
+    this.myTeam = this.roster.get(this.net.pid)?.team ?? 0;
     for (const p of m.players) {
-      this.names.set(p.id, p.username);
       if (p.id === this.net.pid) {
         this.place(p.pos, p.yaw);
         continue;
       }
-      const h = buildHumanoid('operator', p.username);
-      h.root.position.set(p.pos[0], p.pos[1], p.pos[2]);
-      h.root.rotation.y = p.yaw;
-      this.scene.add(h.root);
-      this.ops.set(p.id, { h, crouch: 0, stride: 0 });
+      this.addOperator(p.id, p.pos, p.yaw);
     }
     for (const e of m.enemies) {
       const h = buildHumanoid('hostile');
@@ -535,11 +581,13 @@ export class Game {
       this.scene.add(h.root);
       this.enemies.set(e.id, { h, crouch: 0, stride: 0 });
     }
-    const hs = buildHumanoid('hostage');
-    hs.root.position.set(m.hostage.pos[0], m.hostage.pos[1], m.hostage.pos[2]);
-    hs.root.rotation.y = m.hostage.yaw;
-    this.scene.add(hs.root);
-    this.hostage = hs;
+    if (m.hostage) {
+      const hs = buildHumanoid('hostage');
+      hs.root.position.set(m.hostage.pos[0], m.hostage.pos[1], m.hostage.pos[2]);
+      hs.root.rotation.y = m.hostage.yaw;
+      this.scene.add(hs.root);
+      this.hostage = hs;
+    }
     this.mission = m.mission ?? null;
     if (this.mission) {
       this.pickups.set(this.mission.pickups);
@@ -549,7 +597,7 @@ export class Game {
     this.matchStartAt = m.serverTime;
     this.warned2 = this.warned1 = this.saidContact = this.saidClear = this.saidLocate = false;
     this.audio.setScene(this.map.name);
-    this.audio.missionStart({ mapId: this.map.name });
+    this.audio.missionStart({ mapId: this.map.name, ...(this.roomMode === 'classic' ? {} : { mode: this.roomMode }) });
 
     this.crouch = false;
     this.dead = false;
@@ -560,28 +608,76 @@ export class Game {
     this.recoilPitch = this.recoilYaw = 0;
     this.mode = 'match';
     this.view.root.visible = true;
-    this.opCount = m.players.length;
+    this.opCount = m.players.filter((p) => !p.bot).length;
+    this.scoreboard = false;
+    this.scoreAcc = 0;
     this.hud.countdown(null);
-    this.hud.setObjective(this.mission?.objectives[0] ?? 'LOCATE & SECURE HOSTAGE');
+    this.hud.setMatchBar(null);
+    this.hud.showScoreboard(false);
+    this.hud.setObjective(this.roomMode === 'tdm' ? `TEAM DEATHMATCH · FIRST TO ${TDM.killLimit}` : (this.mission?.objectives[0] ?? 'LOCATE & SECURE HOSTAGE'));
     this.hud.setRoom(this.roomCode, this.opCount);
     this.hud.down(null);
   }
 
-  endMatch(result: 'success' | 'failed'): void {
+  /** `won` is from this client's point of view (the winning team in team deathmatch). */
+  endMatch(result: 'success' | 'failed', won = result === 'success'): void {
     this.mode = 'results';
     this.beacons.show(false);
-    this.hud.setObjective(result === 'success' ? (this.mission ? 'MISSION COMPLETE' : 'HOSTAGE SECURED') : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
+    this.hud.setMatchBar(null);
+    this.hud.showScoreboard(false);
+    this.scoreboard = false;
+    if (this.roomMode === 'tdm') this.hud.setObjective(won ? 'VICTORY' : 'DEFEAT', won ? 'done' : 'fail');
+    else this.hud.setObjective(result === 'success' ? (this.mission ? 'MISSION COMPLETE' : 'HOSTAGE SECURED') : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
     this.hud.prompt(null);
-    this.audio.stinger(result);
-    this.audio.radio(result === 'success' ? 'complete' : 'failed');
+    this.audio.stinger(won ? 'success' : 'failed');
+    this.audio.radio(this.roomMode === 'tdm' ? (won ? 'victory' : 'defeat') : result === 'success' ? 'complete' : 'failed');
     this.audio.setScene('menu');
   }
+
+  /** Show / hide the live scoreboard (hold Tab, or the SCORES button on touch devices). */
+  setScoreboard(v: boolean): void {
+    if (v === this.scoreboard) return;
+    this.scoreboard = v;
+    this.hud.showScoreboard(v);
+    this.scoreAcc = 1;
+  }
+
+  private clock(ms: number): string {
+    const secs = Math.max(0, Math.ceil(ms / 1000));
+    return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+  }
+
+  /** Live scoreboard: every operator with kills / deaths, grouped by team in team deathmatch. */
+  scoreboardHtml(): string {
+    const esc = (t: string): string => t.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+    const rows = [...this.roster.values()].map((r) => {
+      const s = this.remote.players.get(r.id)?.samples.at(-1);
+      return { r, k: s?.kills ?? 0, d: s?.deaths ?? 0, dead: s ? (s.a & F_DEAD) !== 0 : false };
+    });
+    const row = (x: (typeof rows)[number]): string =>
+      `<tr class="${x.r.id === this.net.pid ? 'me' : ''}${x.dead ? ' dead' : ''}"><td class="name">${esc(x.r.username.toUpperCase())}${x.r.id === this.net.pid ? ' ◂' : ''}</td><td>${x.k}</td><td>${x.d}</td></tr>`;
+    const table = (title: string, cls: string, list: (typeof rows)[number][]): string =>
+      `<table class="${cls}"><thead><tr><th>${title}</th><th>K</th><th>D</th></tr></thead><tbody>${list.sort((a, b) => b.k - a.k || a.d - b.d).map(row).join('')}</tbody></table>`;
+    const sc = this.remote.scores;
+    if (this.roomMode === 'tdm') {
+      const head = `<div class="sb-score"><span class="blue">${TEAM_NAMES[0]} <b>${sc ? sc[0] : 0}</b></span><span class="sb-time">${this.clock(this.remote.timeLeftMs)}</span><span class="red"><b>${sc ? sc[1] : 0}</b> ${TEAM_NAMES[1]}</span></div>`;
+      return `${head}<div class="sb-cols">${table(`${TEAM_NAMES[0]} TEAM`, 'blue', rows.filter((x) => x.r.team === 0))}${table(`${TEAM_NAMES[1]} TEAM`, 'red', rows.filter((x) => x.r.team === 1))}</div><div class="sb-foot">FIRST TO ${TDM.killLimit} KILLS · BOTS ARE MARKED [BOT]</div>`;
+    }
+    const hostiles = [...this.remote.enemies.values()].filter((t) => t.samples.at(-1)?.a !== ENEMY_STATE.DEAD).length;
+    const foot = this.mission ? `<div class="sb-foot">${this.clock(this.missionState?.timeLeftMs ?? this.remote.timeLeftMs)} · ${hostiles} HOSTILE${hostiles === 1 ? '' : 'S'} LEFT</div>` : '';
+    return `${table(this.roomMode === 'coop' ? 'RESCUE TEAM' : 'OPERATORS', 'blue', rows)}${foot}`;
+  }
+
 
   toLobby(): void {
     this.mode = 'lobby';
     this.audio.setScene('menu');
     this.clearMission();
     this.clearEntities();
+    this.roster.clear();
+    this.hud.setMatchBar(null);
+    this.hud.showScoreboard(false);
+    this.scoreboard = false;
     this.view.root.visible = false;
     this.hud.countdown(null);
   }
@@ -869,18 +965,31 @@ export class Game {
     this.hud.setHealth(this.hp);
     this.hud.setStance(`${this.crouch ? 'CROUCH' : this.sprint ? 'SPRINT' : 'STAND'} · LIGHT ${this.flashlightOn ? 'ON' : 'OFF'}`);
     this.hud.setAds(this.adsT > 0.4);
-    this.hud.down(this.dead ? (this.respawnAt - Date.now()) / 1000 : null, !this.mission);
+    this.hud.down(this.dead ? (this.respawnAt - Date.now()) / 1000 : null, this.roomMode !== 'classic' || !this.mission);
     this.statusAcc += dt;
     if (this.statusAcc > 0.5) {
       this.statusAcc = 0;
-      this.hud.setStatus(`ROOM ${this.roomCode} · ${this.opCount} OP · PING ${Math.round(this.net.rtt)} ms · ${this.remote.snapsPerSec} SNAP/s`);
+      const bots = [...this.roster.values()].filter((r) => r.bot).length;
+      this.hud.setStatus(`ROOM ${this.roomCode} · ${this.opCount} HUMAN${this.opCount === 1 ? '' : 'S'}${bots ? ` + ${bots} BOT${bots === 1 ? '' : 'S'}` : ''} · PING ${Math.round(this.net.rtt)} ms · ${this.remote.snapsPerSec} SNAP/s`);
+    }
+    // team scores + clock, and the scoreboard while it is held open
+    this.scoreAcc += dt;
+    if (this.scoreAcc > 0.25) {
+      this.scoreAcc = 0;
+      const sc = this.remote.scores;
+      this.hud.setMatchBar(
+        this.roomMode === 'tdm' && sc
+          ? `<span class="blue">${TEAM_NAMES[0]} <b>${sc[0]}</b></span><span class="tm">${this.clock(this.remote.timeLeftMs)}</span><span class="red"><b>${sc[1]}</b> ${TEAM_NAMES[1]}</span>`
+          : null,
+      );
+      if (this.scoreboard) this.hud.setScoreboard(this.scoreboardHtml());
     }
   }
 
   /** Time-warning radio lines driven by the match clock (the mission's own countdown in a campaign match). */
   private updateRadio(): void {
     const ms = this.missionState;
-    const left = ms ? ms.timeLeftMs : MATCH_TIME_LIMIT_MS - (Date.now() + this.net.serverOffset - this.matchStartAt);
+    const left = ms ? ms.timeLeftMs : this.remote.timeLeftMs > 0 ? this.remote.timeLeftMs : MATCH_TIME_LIMIT_MS - (Date.now() + this.net.serverOffset - this.matchStartAt);
     if (!this.warned2 && left <= 120000) {
       this.warned2 = true;
       if (left > 60000) this.audio.radio('time');

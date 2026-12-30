@@ -83,12 +83,16 @@ export function createApi(repo: Repo, lobbies: LobbyManager, online: () => numbe
       started_at: m.started_at,
       ended_at: m.ended_at,
       winner_name: m.winner_name,
+      mode: m.mode,
+      score_blue: m.score_blue,
+      score_red: m.score_red,
       players: repo.matchPlayers(m.id).map((p) => ({
         username: p.username,
         kills: p.kills,
         deaths: p.deaths,
         accuracy: Math.round(p.accuracy * 1000) / 1000,
         rescued_hostage: p.rescued_hostage === 1,
+        team: p.team,
       })),
     }));
     res.json({ matches });
@@ -210,6 +214,10 @@ export function createApi(repo: Repo, lobbies: LobbyManager, online: () => numbe
         started_at: m.started_at,
         ended_at: m.ended_at,
         winner_name: m.winner_name,
+        mode: m.mode,
+        score_blue: m.score_blue,
+        score_red: m.score_red,
+        team: m.team,
         kills: m.kills,
         deaths: m.deaths,
         accuracy: Math.round(m.accuracy * 1000) / 1000,

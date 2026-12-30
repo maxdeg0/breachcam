@@ -1,5 +1,7 @@
 // Campaign definitions + the pure scoring rules (rank, XP, player level).
 // Shared by the server (authoritative mission setup, rewards) and the client (briefing / result screens).
+import { COOP } from './constants.js';
+import { MAPS } from './map.js';
 import type { Vec3 } from './math.js';
 
 export type ObjectiveType = 'clear' | 'rescue' | 'escort';
@@ -336,6 +338,39 @@ export interface MissionEnd {
   duration: number;
   hostilesLeft: number;
   players: MissionPlayerEnd[];
+}
+
+/**
+ * The co-op hostage rescue played on a map: the campaign mission's hostiles, tuning and objectives without
+ * its rewards (co-op never touches campaign progress). Returns null for an unknown map.
+ */
+export function coopMission(mapId: string): MissionDef | null {
+  const map = MAPS[mapId];
+  if (!map) return null;
+  const base = MISSIONS.find((m) => m.mapId === mapId);
+  const objectives: MissionObjective[] = base?.objectives ?? [
+    { type: 'clear', label: 'CLEAR THE AREA', detail: 'Eliminate every hostile' },
+    { type: 'rescue', label: 'RESCUE THE HOSTAGE', detail: 'Reach the hostage and hold E (or RESCUE) to cut them loose' },
+    { type: 'escort', label: 'ESCORT TO EXTRACTION', detail: 'Lead the hostage to a marked extraction point and hold there' },
+  ];
+  return {
+    id: `coop_${mapId}`,
+    level: 0,
+    opName: 'CO-OP HOSTAGE RESCUE',
+    title: map.title,
+    mapId,
+    difficulty: base?.difficulty ?? 'REGULAR',
+    difficultyLevel: base?.difficultyLevel ?? 2,
+    enemyCount: base ? base.enemyCount + 2 : Math.min(map.enemies.length, 8),
+    timeLimitMs: COOP.timeLimitMs,
+    parMs: COOP.timeLimitMs,
+    briefing: [],
+    objectives,
+    rewards: { xp: 0, firstClearBonus: 0 },
+    tuning: base?.tuning ?? DEFAULT_TUNING,
+    pickups: base?.pickups ?? [],
+    extractMs: base?.extractMs ?? 2500,
+  };
 }
 
 export function getMission(id: unknown): MissionDef | null {

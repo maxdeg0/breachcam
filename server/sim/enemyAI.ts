@@ -409,7 +409,7 @@ function fireShot(s: MatchSession, e: Enemy, p: PlayerState, now: number, steady
   const spread = hit ? 0.012 : 0.1;
   const dir = dirFromYawPitch(yaw + (Math.random() - 0.5) * 2 * spread, pitch + (Math.random() - 0.5) * 2 * spread);
   s.broadcast({ t: 'enemy_shot', eid: e.id, o, d: dir, hit: hit ? p.id : null });
-  if (hit) s.damagePlayer(p, ai.damage, e.id, o);
+  if (hit) s.damagePlayer(p, ai.damage, e.id, o, false, false, 'enemy');
   hearNoise(s, p.x, p.y, p.z, ai.squadRange, now, e); // gunfire brings the squad
 }
 

@@ -18,7 +18,10 @@ export interface MatchInfo {
   started_at: string;
   ended_at: string | null;
   winner_name: string | null;
-  players: { username: string; kills: number; deaths: number; accuracy: number; rescued_hostage: boolean }[];
+  mode: string;
+  score_blue: number | null;
+  score_red: number | null;
+  players: { username: string; kills: number; deaths: number; accuracy: number; rescued_hostage: boolean; team: number }[];
 }
 export interface PlayerInfo {
   player: {

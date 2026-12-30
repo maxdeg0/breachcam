@@ -245,6 +245,20 @@ export function tickMission(s: MatchSession, now: number, dt: number): void {
       }
     } else {
       m.extractProgress = 0;
+      // the rescuer left the match: hand the escort over to the nearest operator still standing
+      if (!r || !r.connected) {
+        let next: PlayerState | null = null;
+        let bestD = Infinity;
+        for (const p of s.players.values()) {
+          if (p.bot || p.dead || !p.connected) continue;
+          const d = dist2D(p.x, p.z, h.x, h.z) + Math.abs(p.y - h.y) * 3;
+          if (d < bestD) {
+            bestD = d;
+            next = p;
+          }
+        }
+        if (next) h.by = next.id;
+      }
     }
   }
 

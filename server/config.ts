@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { MAX_PLAYERS, SNAP_RATE, TICK_RATE } from '../shared/constants.js';
+import { MAX_PLAYERS, SNAP_RATE, TICK_RATE, TDM } from '../shared/constants.js';
 
 /** Project root = nearest ancestor of this module that holds our package.json (works from src and from dist/). */
 function findRoot(): string {
@@ -39,5 +39,7 @@ export const CONFIG = {
   maxPlayers: num(process.env.MAX_PLAYERS, MAX_PLAYERS),
   /** Difficulty knob: scales hostile damage (the slice smoke test lowers it for determinism). */
   enemyDamageScale: process.env.ENEMY_DAMAGE_SCALE === undefined || Number.isNaN(Number(process.env.ENEMY_DAMAGE_SCALE)) ? 1 : Math.max(0, Number(process.env.ENEMY_DAMAGE_SCALE)),
+  /** Team deathmatch ends when a team reaches this many kills (the slice smoke test lowers it for speed). */
+  tdmKillLimit: num(process.env.TDM_KILL_LIMIT, TDM.killLimit),
   version: '0.1.0',
 } as const;
