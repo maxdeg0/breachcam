@@ -283,6 +283,8 @@ export class LobbyManager {
     const room = this.roomOf(p);
     if (!room) return 'NOT_IN_ROOM';
     if (room.hostId !== p.id) return 'NOT_HOST';
+    // A host can hit REMATCH in the same tick the round ended, before the tick has flipped the status.
+    this.markEnded(room, Date.now());
     if (room.status === 'ended') this.resetRoom(room);
     return this.start(p);
   }

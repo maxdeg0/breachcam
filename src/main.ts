@@ -1,7 +1,7 @@
 // BREACHCAM client entry: wires menu ↔ multiplayer ↔ network ↔ game and owns the top-level UI flow.
 import './styles.css';
 import { TEAM_NAMES } from '../shared/constants';
-import { isMapId } from '../shared/map';
+import { isMapId, MAPS } from '../shared/map';
 import { getMission } from '../shared/missions';
 import type { RoomMode, ServerMsg } from '../shared/protocol';
 import { GameAudio } from './audio/audio';
@@ -10,19 +10,27 @@ import { TouchControls } from './core/touch';
 import { Game } from './game/game';
 import { NetClient } from './net/net';
 import { fetchPlayer } from './ui/api';
-import { AudioSettings } from './ui/audioSettings';
 import { Campaign } from './ui/campaign';
 import { mountCredits } from './ui/credits';
 import { Dialog } from './ui/dialog';
 import { Hud } from './ui/hud';
-import { Lobby } from './ui/lobby';
+import { Loading, type LoadingInfo } from './ui/loading';
+import { Lobby, MODE_LABEL } from './ui/lobby';
 import { Menu } from './ui/menu';
 import { RadioSubtitle } from './ui/radioSubtitle';
+import { Settings } from './ui/settings';
 import { UiSounds } from './ui/uiSounds';
+import { Veil } from './ui/veil';
 
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
-const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '"': '&quot;', "'": '&#39;' })[c]!);
+const sleep = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
+const clock = (ms: number): string => {
+  const s = Math.max(0, Math.round(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+};
+const mapTitle = (id: string): string => (MAPS[id]?.title ?? id).toUpperCase();
 
 const canvas = $<HTMLCanvasElement>('view');
 // relative connection: wss on https, ws on http, whatever host the page was served from
@@ -31,26 +39,28 @@ socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 const net = new NetClient(socketUrl.toString());
 const input = new Input(canvas, params.get('nolock') === '1');
 const audio = new GameAudio();
-const audioSettings = new AudioSettings(audio);
+const settings = new Settings(audio);
 const radioSub = new RadioSubtitle();
 audio.onRadio = (ev) => radioSub.update(ev);
 new UiSounds(audio);
 const settingsDialog = new Dialog($('settings'));
 const creditsDialog = new Dialog($('credits'));
 mountCredits($('credits-body'));
-audioSettings.mount($('settings-audio'), 'set');
-audioSettings.mount($('pause-audio'), 'pause');
+settings.mount($('settings-audio'), 'set');
+settings.mount($('pause-audio'), 'pause');
 const hud = new Hud($('hud'));
 const menu = new Menu($('menu'));
 const lobby = new Lobby($('lobby'), net);
-// both screens carry the same audio controls
-for (const prefix of ['snd', 'm']) {
-  audioSettings.bindMute($<HTMLButtonElement>(`${prefix}-mute`));
+const loading = new Loading($('loading'));
+const veil = new Veil($('veil'));
+const resultsEl = $('results');
+const campaign = new Campaign($('campaign'), resultsEl, () => net.username); // (before the loop below: it builds the campaign header)
+// every screen header carries the same audio / settings / credits controls
+for (const prefix of ['snd', 'snd2', 'm']) {
+  settings.bindMute($<HTMLButtonElement>(`${prefix}-mute`));
   $(`${prefix}-settings`).addEventListener('click', () => settingsDialog.open($(`${prefix}-settings`)));
   $(`${prefix}-credits`).addEventListener('click', () => creditsDialog.open($(`${prefix}-credits`)));
 }
-const resultsEl = $('results');
-const campaign = new Campaign($('campaign'), resultsEl, () => net.username);
 const pauseEl = $('pause');
 // starting map: ?map=<id>, else the last one picked in this session, else the first new map
 let startMap = 'safehouse';
@@ -61,7 +71,10 @@ try {
 const urlMap = isMapId(params.get('map')) ? (params.get('map') as string) : null;
 if (urlMap) startMap = urlMap;
 const game = new Game(canvas, net, input, audio, hud, startMap);
+game.applySettings(settings.get());
+settings.onChange = (v) => game.applySettings(v);
 lobby.map = startMap;
+menu.setMap(startMap);
 const touch = input.isTouch ? new TouchControls(input) : null;
 if (touch) {
   touch.enableDetection();
@@ -96,7 +109,48 @@ const showMulti = (): void => {
   lobby.show(true);
 };
 
-lobby.onMapPreview = (id) => game.setMap(id);
+/** Swap the backdrop level behind the menus (fades through black so the new level never pops in). */
+const switchMap = (id: string): void => {
+  try {
+    sessionStorage.setItem('breachcam.map', id);
+  } catch { /* storage may be blocked */ }
+  if (game.map.name === id) return;
+  veil.run(() => game.setMap(id), mapTitle(id));
+};
+
+/** Loading screen for a multiplayer round (map, mode and roster come from the room state). */
+const matchLoading = (m: Extract<ServerMsg, { t: 'lobby_state' }>): LoadingInfo => {
+  const mission = m.mission ? getMission(m.mission) : null;
+  if (mission) {
+    return {
+      mapId: mission.mapId,
+      kicker: `CAMPAIGN // LEVEL ${mission.level}`,
+      title: mission.opName,
+      lines: [
+        ['LOCATION', mapTitle(mission.mapId)],
+        ['HOSTILES', String(mission.enemyCount)],
+        ['TIME LIMIT', clock(mission.timeLimitMs)],
+        ['DIFFICULTY', mission.difficulty],
+      ],
+    };
+  }
+  return {
+    mapId: m.map,
+    kicker: m.mode === 'tdm' ? 'MULTIPLAYER // TEAM DEATHMATCH' : 'MULTIPLAYER // CO-OP HOSTAGE RESCUE',
+    title: mapTitle(m.map),
+    lines: [
+      ['MODE', MODE_LABEL[m.mode] ?? m.mode],
+      ['SQUAD', `${m.players.length} HUMAN${m.players.length === 1 ? '' : 'S'} + ${m.bots.length} AI`],
+      ['OBJECTIVE', m.mode === 'tdm' ? 'FIRST TO THE KILL LIMIT' : 'CLEAR · RESCUE · EXTRACT'],
+      ['ROOM', m.code],
+    ],
+  };
+};
+
+lobby.onMapPreview = (id) => {
+  menu.setMap(id);
+  switchMap(id);
+};
 menu.onGesture = () => audio.resume();
 lobby.onGesture = () => audio.resume();
 campaign.onGesture = () => audio.resume();
@@ -104,6 +158,12 @@ menu.onName = (name) => {
   lobby.defaultName = name;
 };
 menu.onConnect = (name) => lobby.connect(name);
+menu.onSettings = () => settingsDialog.open($('m-nav-settings'));
+menu.onCredits = () => creditsDialog.open($('m-nav-credits'));
+menu.onMap = (id) => {
+  lobby.map = id;
+  switchMap(id);
+};
 menu.onMissions = () => {
   screen = 'campaign';
   menu.show(false);
@@ -140,6 +200,11 @@ lobby.onConnect = (name) => net.connect(name);
 lobby.onPlay = () => {
   // Safari requires pointer lock to be requested during the user's click.
   input.lock();
+  const room = lobby.room;
+  if (room) {
+    loading.show(matchLoading(room));
+    loading.setProgress(0.12, 'REQUESTING DEPLOYMENT');
+  }
 };
 net.onError = (message) => {
   lobby.setError(message);
@@ -154,6 +219,7 @@ net.on('lobby_left', () => {
   game.opCount = 1;
   touch?.setRunning(false);
   input.unlock();
+  loading.hide();
   resultsEl.classList.add('hidden');
   pauseEl.classList.add('hidden');
   hud.show(false);
@@ -164,10 +230,16 @@ net.on('lobby_left', () => {
 net.onStatus = (s) => {
   lobby.setStatus(s);
   menu.setStatus(s);
+  const conn = document.getElementById('snd2-conn');
+  if (conn) {
+    conn.textContent = s === 'online' ? `ONLINE · ${net.username.toUpperCase()}` : s.toUpperCase();
+    conn.className = `conn ${s}`;
+  }
   if (s === 'offline') {
     touch?.setRunning(false);
     campaign.close();
     lobby.clearRoom();
+    loading.hide();
     hud.show(false);
     resultsEl.classList.add('hidden');
     pauseEl.classList.add('hidden');
@@ -189,7 +261,6 @@ net.on('welcome', (m) => {
   menu.setCallsign(m.username);
   try { sessionStorage.setItem('breachcam.callsign', m.username); } catch { /* storage may be blocked */ }
   menu.setProfile(m.username, m.stats);
-  void lobby.refreshBoard();
   void menu.refreshBoard();
   if (autoJoinPending && autoRoom) net.send({ t: 'lobby_join', code: autoRoom });
   else if (wantAuto) net.send({ t: 'lobby_quickjoin', ...(urlMap ? { map: urlMap } : {}), ...(urlMode ? { mode: urlMode } : {}) });
@@ -213,6 +284,7 @@ net.on('error', (m) => {
     input.unlock(); // the deploy click already took the pointer: hand it back so the screen can be used
   }
   lobby.cancelPendingPlay();
+  loading.hide();
   if (game.mode === 'lobby') input.unlock();
   if (m.code === 'ROOM_NOT_FOUND' && autoJoinPending && autoRoom) {
     autoJoinPending = false;
@@ -233,6 +305,7 @@ net.on('lobby_state', (m) => {
   if (m.status === 'lobby') {
     hud.show(false);
     pauseEl.classList.add('hidden');
+    loading.hide();
     if (campaign.resultOpen || campaign.isOpen) {
       // the room resets itself (or someone else joined it) while the operator is reading the debrief
       // or is in the campaign menu: leave that screen up
@@ -255,6 +328,10 @@ net.on('lobby_state', (m) => {
     hud.setObjective((m.mission && getMission(m.mission)?.objectives[0]?.label) || (m.mode === 'tdm' ? 'TEAM DEATHMATCH' : 'LOCATE & SECURE HOSTAGE'));
     game.setCountdown(m.countdown);
     input.lock();
+    if (!loading.isOpen) loading.show(matchLoading(m));
+    loading.setCountdown(m.countdown);
+    if (m.countdown >= 2) loading.setProgress(0.45, 'LEVEL READY · STREAMING ASSETS');
+    void game.whenReady().then(() => loading.setProgress(0.88, 'ASSETS STREAMED'));
   }
   if (m.status === 'lobby') touch?.setRunning(false);
   else if (m.status === 'countdown') touch?.setRunning(true);
@@ -264,7 +341,10 @@ net.on('lobby_state', (m) => {
   }
 });
 
-net.on('lobby_list', (m) => lobby.updateList(m.lobbies, m.online));
+net.on('lobby_list', (m) => {
+  lobby.updateList(m.lobbies, m.online);
+  menu.setOnline(m.online);
+});
 
 net.on('match_start', () => {
   screen = 'multi';
@@ -274,6 +354,12 @@ net.on('match_start', () => {
   lobby.show(false);
   hud.show(true);
   input.lock();
+  // The loading screen leaves once the level's textures are in (or after a few seconds at most).
+  loading.setCountdown(0);
+  loading.setProgress(1, 'FEED LIVE');
+  const done = (): void => loading.hide(350);
+  if (game.assetsReady()) done();
+  else void Promise.race([game.whenReady(), sleep(4000)]).then(done);
   // If the browser refused pointer lock, offer an explicit click to resume.
   window.setTimeout(() => {
     if (game.mode === 'match' && !input.isTouch && !input.locked) pauseEl.classList.remove('hidden');
@@ -282,6 +368,7 @@ net.on('match_start', () => {
 
 net.on('match_end', (m) => {
   touch?.setRunning(false);
+  loading.hide();
   const won = m.mode === 'tdm' ? m.winnerTeam === game.myTeam : m.result === 'success';
   game.endMatch(m.result, won);
   input.unlock();
@@ -299,20 +386,23 @@ async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>, won: boole
   const isHost = lobby.room?.hostId === net.pid;
   const me = net.username.toLowerCase();
   const row = (s: (typeof m.standings)[number]): string =>
-    `<tr class="${s.username.toLowerCase() === me ? 'me' : ''}${s.bot ? ' bot' : ''}"><td class="name">${esc(s.username.toUpperCase())}${s.rescuedHostage ? ' ✚' : ''}</td><td>${s.kills}</td><td>${s.deaths}</td><td>${s.shotsFired}</td><td>${s.shotsHit}</td><td>${Math.round(s.accuracy * 100)}%</td><td>${s.rescuedHostage ? 'YES' : '—'}</td></tr>`;
+    `<tr class="${s.username.toLowerCase() === me ? 'me' : ''}${s.bot ? ' bot' : ''}"><td class="name">${esc(s.username.toUpperCase())}${s.rescuedHostage ? ' <span class="rsq" title="Rescued the hostage">✚</span>' : ''}</td><td>${s.kills}</td><td>${s.deaths}</td><td>${s.shotsFired}</td><td>${s.shotsHit}</td><td>${Math.round(s.accuracy * 100)}%</td><td>${s.rescuedHostage ? 'YES' : '—'}</td></tr>`;
   const table = (title: string, cls: string, list: typeof m.standings): string =>
     `<table class="${cls}"><thead><tr><th>${title}</th><th>KILLS</th><th>DEATHS</th><th>SHOTS</th><th>HITS</th><th>ACCURACY</th><th>RESCUE</th></tr></thead><tbody>${list.map(row).join('')}</tbody></table>`;
   const title = tdm ? (m.winnerTeam === null || m.winnerTeam === undefined ? 'DRAW' : `${TEAM_NAMES[m.winnerTeam]} TEAM WINS`) : m.result === 'success' ? 'MISSION COMPLETE' : 'MISSION FAILED';
   const sub = tdm
-    ? `${won ? 'VICTORY' : 'DEFEAT'} · ${TEAM_NAMES[0]} ${m.scores?.[0] ?? 0} : ${m.scores?.[1] ?? 0} ${TEAM_NAMES[1]} · MATCH ${m.matchId} · ${mm}:${ss}`
-    : `${m.result === 'success' ? `HOSTAGE SECURED · MVP <b>${esc(m.winnerName.toUpperCase())}</b>` : 'HOSTAGES LOST · NO OPERATORS STANDING'} · MATCH ${m.matchId} · ${mm}:${ss}`;
+    ? `${won ? 'VICTORY' : 'DEFEAT'} · ${TEAM_NAMES[0]} ${m.scores?.[0] ?? 0} : ${m.scores?.[1] ?? 0} ${TEAM_NAMES[1]}`
+    : m.result === 'success' ? `HOSTAGE SECURED · MVP <b>${esc(m.winnerName.toUpperCase())}</b>` : 'HOSTAGES LOST · NO OPERATORS STANDING';
   const tables = tdm
     ? `<div class="res-cols">${table(`${TEAM_NAMES[0]} TEAM`, 'blue', m.standings.filter((s) => s.team === 0))}${table(`${TEAM_NAMES[1]} TEAM`, 'red', m.standings.filter((s) => s.team === 1))}</div>`
     : table(m.mode === 'coop' ? 'RESCUE TEAM' : 'OPERATORS', 'blue', m.standings);
   resultsEl.innerHTML = `
-    <div class="res-box">
-      <div class="res-title ${tdm ? (won ? 'success' : 'failed') : m.result}">${title}</div>
-      <div class="res-sub">${sub}</div>
+    <div class="res ${won ? 'win' : 'loss'}">
+      <div class="res-head">
+        <span class="lbl">ROUND END // ${esc(MODE_LABEL[m.mode] ?? m.mode)} · MATCH ${m.matchId} · ${mm}:${ss}</span>
+        <h1 class="res-title ${tdm ? (won ? 'success' : 'failed') : m.result}">${title}</h1>
+        <div class="res-sub">${sub}</div>
+      </div>
       ${tables}
       <div class="res-career" id="r-career">LOADING CAREER STATS…</div>
       <div class="res-actions">
@@ -337,7 +427,7 @@ async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>, won: boole
   const el = document.getElementById('r-career');
   if (el && info) {
     const p = info.player;
-    el.innerHTML = `CAREER (DB) · KILLS <b>${p.kills}</b> · DEATHS <b>${p.deaths}</b> · SHOTS <b>${p.shots_fired}</b> · ACC <b>${Math.round(p.accuracy * 100)}%</b> · MATCHES <b>${p.matches_played}</b> · WINS <b>${p.wins}</b> · RESCUES <b>${p.hostages_rescued}</b>`;
+    el.innerHTML = `<span class="lbl">CAREER · SQLITE</span><span>KILLS <b>${p.kills}</b></span><span>DEATHS <b>${p.deaths}</b></span><span>ACC <b>${Math.round(p.accuracy * 100)}%</b></span><span>MATCHES <b>${p.matches_played}</b></span><span>WINS <b>${p.wins}</b></span><span>RESCUES <b>${p.hostages_rescued}</b></span>`;
   }
 }
 
@@ -350,7 +440,8 @@ hud.showScoreboardButton(input.isTouch);
 
 input.onLockChange = (locked) => pauseEl.classList.toggle('hidden', input.isTouch || locked || game.mode !== 'match');
 pauseEl.addEventListener('click', (e) => {
-  if ((e.target as HTMLElement).closest('.pause-settings')) return; // the sliders must not re-lock the pointer
+  const t = e.target as HTMLElement;
+  if (t.closest('.pause-box') && !t.closest('#pause-resume')) return; // the settings controls must not re-lock the pointer
   if (input.isTouch) pauseEl.classList.add('hidden');
   else input.lock();
 });
@@ -377,7 +468,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) net.ensureConnected();
 });
 
-if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby, menu, campaign, audio, settingsDialog, creditsDialog };
+if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby, menu, campaign, audio, settings, settingsDialog, creditsDialog, loading, veil };
 
 let last = performance.now();
 const loop = (now: number): void => {

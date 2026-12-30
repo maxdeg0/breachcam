@@ -10,12 +10,13 @@ import nodePath from 'node:path'; // unshadowed alias: `path` is a local variabl
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
-import { segmentBlocked } from '../shared/collision.js';
+import { raycastBoxes, segmentBlocked } from '../shared/collision.js';
 import { ENEMY_STATE, F_FLASHLIGHT, F_SPRINT, PLAYER } from '../shared/constants.js';
 import { LOOP_KEYS, SFX_FILES, STEP_SURFACES, radioFile, stepFile } from '../shared/audio/assets.js';
 import { RADIO_QUEUE_MAX, RadioQueue } from '../shared/audio/radioQueue.js';
 import { profileFor, surfaceAt, surfaceFromMat } from '../shared/audio/scenes.js';
-import { COMPOUND_V1, MAPS, type MapDef } from '../shared/map.js';
+import { COMPOUND_V1, MAP_LIST, MAPS, type MapDef } from '../shared/map.js';
+import { MENU_SHOTS } from '../shared/menuShots.js';
 import { dirFromYawPitch, yawPitchTo, type Vec3 } from '../shared/math.js';
 import { ES, PS, type ClientMsg, type ServerMsg } from '../shared/protocol.js';
 
@@ -326,9 +327,61 @@ async function main(): Promise<void> {
     check('in-game credits credit the audio generator, the TTS voice and the fonts', ['make_audio.py', 'en-US-GuyNeural', 'edge-tts', 'Fonts'].every((k) => creditsUi.includes(k)));
     const walk = (dir: string): string[] =>
       fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(nodePath.join(dir, e.name)) : [nodePath.join(dir, e.name)]));
-    const fontFiles = [...walk(nodePath.join(ROOT, 'public')), ...walk(nodePath.join(ROOT, 'src'))].filter((f) => /\.(woff2?|ttf|otf|eot)$/i.test(f));
+    // Self-hosted OFL fonts: every family the stylesheet declares must be shipped, licensed and credited.
+    const fontDir = nodePath.join(ROOT, 'public', 'assets', 'fonts');
+    const fontFiles = walk(fontDir).map((f) => nodePath.basename(f)).sort();
     const css = fs.readFileSync(nodePath.join(ROOT, 'src', 'styles.css'), 'utf8');
-    check('no font files are bundled (system font stack only)', fontFiles.length === 0 && !css.includes('@font-face'), fontFiles.join(', '));
+    const faces = [...css.matchAll(/@font-face\s*{[^}]*font-family:\s*'([^']+)'[^}]*url\('([^']+)'\)[^}]*}/g)].map((m) => ({ family: m[1]!, file: m[2]! }));
+    const expectedFonts = ['Barlow-Medium.woff2', 'Barlow-Regular.woff2', 'BarlowCondensed-Bold.woff2', 'BarlowCondensed-SemiBold.woff2', 'BebasNeue-Regular.woff2', 'IBMPlexMono-Regular.woff2'];
+    const oflFiles = fontFiles.filter((f) => /^OFL-.*\.txt$/.test(f));
+    check(
+      'the six self-hosted woff2 files and their four OFL licence texts are shipped',
+      expectedFonts.every((f) => fontFiles.includes(f)) && oflFiles.length === 4 && oflFiles.every((f) => fs.readFileSync(nodePath.join(fontDir, f), 'utf8').includes('SIL Open Font License')),
+      fontFiles.join(', '),
+    );
+    check(
+      'every @font-face points at a shipped file under /assets/fonts/',
+      faces.length === expectedFonts.length && faces.every((f) => f.file.startsWith('/assets/fonts/') && expectedFonts.includes(f.file.slice('/assets/fonts/'.length))),
+      faces.map((f) => `${f.family}: ${f.file}`).join(', '),
+    );
+    check(
+      'CREDITS.md and the in-game credits credit the four font families',
+      ['Bebas Neue', 'Barlow Condensed', 'Barlow', 'IBM Plex Mono', 'SIL Open Font License'].every((k) => creditsMd.includes(k)) && ['Bebas Neue', 'Barlow Condensed', 'Barlow', 'IBM Plex Mono', 'SIL Open Font License'].every((k) => creditsUi.includes(k)),
+    );
+
+    // Map select / loading stills: one real screenshot per playable map, under public/assets/maps.
+    const mapShots = MAP_LIST.map((m) => `${m.id}.jpg`);
+    const shotDir = nodePath.join(ROOT, 'public', 'assets', 'maps');
+    const shippedShots = fs.existsSync(shotDir) ? fs.readdirSync(shotDir).filter((f) => f.endsWith('.jpg')).sort() : [];
+    const jpeg = (f: string): boolean => {
+      const b = fs.readFileSync(nodePath.join(shotDir, f));
+      return b.length > 4096 && b[0] === 0xff && b[1] === 0xd8 && b[b.length - 2] === 0xff && b[b.length - 1] === 0xd9;
+    };
+    check('every map has a real screenshot in public/assets/maps', mapShots.every((f) => shippedShots.includes(f) && jpeg(f)), shippedShots.join(', '));
+
+    // Menu backdrop shots: the operator stands in free space, the dolly is clear and always sees them.
+    const free = (m: MapDef, p: Vec3, r: number): boolean => !m.colliders.some((b) => p[0] > b.min[0] - r && p[0] < b.max[0] + r && p[1] > b.min[1] - r && p[1] < b.max[1] + r && p[2] > b.min[2] - r && p[2] < b.max[2] + r);
+    const clear = (m: MapDef, a: Vec3, b: Vec3): boolean => {
+      const d: Vec3 = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+      const len = Math.hypot(d[0], d[1], d[2]);
+      const hit = raycastBoxes(a, [d[0] / len, d[1] / len, d[2] / len], m.colliders, len);
+      return !hit || hit.t >= len - 1e-6;
+    };
+    for (const { id } of MAP_LIST) {
+      const m = MAPS[id]!;
+      const shot = MENU_SHOTS[id];
+      if (!shot) {
+        check(`menu backdrop: ${id} has a shot`, false);
+        continue;
+      }
+      const mid: Vec3 = [(shot.from[0] + shot.to[0]) / 2, (shot.from[1] + shot.to[1]) / 2, (shot.from[2] + shot.to[2]) / 2];
+      const chest: Vec3 = [shot.op[0], shot.op[1] + 1.3, shot.op[2]];
+      const ok =
+        [-0.5, 0.5, 1, 1.7].every((h) => free(m, [shot.op[0], shot.op[1] + 1 + h, shot.op[2]], 0.3)) &&
+        [shot.from, shot.to, mid].every((p) => free(m, p, 0.3) && clear(m, p, chest) && Math.hypot(p[0] - shot.op[0], p[2] - shot.op[2]) > 2.2 && Math.hypot(p[0] - shot.op[0], p[2] - shot.op[2]) < 4.6) &&
+        clear(m, shot.from, shot.to);
+      check(`menu backdrop: ${id} operator stands clear and the camera dolly sees them`, ok);
+    }
 
     const q = new RadioQueue();
     const r1 = q.request('start_safehouse');

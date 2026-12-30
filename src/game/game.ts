@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, MATCH_TIME_LIMIT_MS, PLAYER, TEAM_NAMES, TDM, WEAPON } from '../../shared/constants';
 import { moveCharacter, raycastBoxes, type Body } from '../../shared/collision';
 import { COMPOUND_V1, MAPS, type MapDef } from '../../shared/map';
+import { MENU_SHOTS } from '../../shared/menuShots';
 import { clamp, damp, dirFromYawPitch, lerp, mulberry32, wrapAngle, type Vec3 } from '../../shared/math';
 import type { MissionStart, MissionState, RoomMode, RosterEntry, ServerMsg } from '../../shared/protocol';
 import type { GameAudio } from '../audio/audio';
@@ -17,7 +18,8 @@ import { BodycamPass } from '../render/post';
 import { Viewmodel } from '../render/rifle';
 import { loadHDRI } from '../render/assets';
 import { applyRealSet, loadRealTextures, makeTextures, radialTexture, textureIdsOf, tintedAlbedo, type TexId } from '../render/textures';
-import type { Hud } from '../ui/hud';
+import type { Hud, CompassMarker } from '../ui/hud';
+import type { Quality, SettingsValues } from '../ui/settings';
 
 interface Actor {
   h: Humanoid;
@@ -33,6 +35,15 @@ const GAIN: Partial<Record<TexId, number>> = { tile: 1.8, wood: 2.4, crate: 2.4,
 /** Distances (m) of the haze billboards along the beam. */
 const HAZE_D = [1, 1.8, 2.8, 4, 5.5, 7.5, 10];
 const SENS = 0.0031;
+/** Graphics presets: resolution scale and weapon-light shadow map size (0 = no dynamic shadows). */
+const QUALITY: Record<Quality, { scale: number; shadow: number }> = {
+  low: { scale: 0.6, shadow: 0 },
+  medium: { scale: 0.8, shadow: 512 },
+  high: { scale: 1, shadow: 1024 },
+};
+/** The menu backdrop renders at half rate: a slow camera move does not need 60 fps. */
+const MENU_FRAME_MS = 1000 / 31;
+const marks: CompassMarker[] = [];
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -154,6 +165,18 @@ export class Game {
   /** Campaign mission of the running match (null in ordinary matches) and its latest server state. */
   mission: MissionStart | null = null;
   missionState: MissionState | null = null;
+  // menu backdrop: a lit operator standing in the level, a slow dolly around them
+  private menuOp: Humanoid | null = null;
+  private readonly menuKey = new THREE.SpotLight(0xffb870, 0, 16, 0.5, 0.9, 1.5);
+  private readonly menuRim = new THREE.PointLight(0x7fb0ff, 0, 9, 1.7);
+  private menuT = 0;
+  private lastFrameAt = 0;
+  private readonly reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+  /** Look sensitivity multiplier (settings). */
+  sensitivity = 1;
+  private quality: Quality = 'high';
+  private assetLoads: Promise<unknown>[] = [];
+  private assetsSettled = true;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -192,6 +215,9 @@ export class Game {
     spot.shadow.normalBias = 0.02;
     spot.map = cookieTexture();
     this.scene.add(spot, spot.target);
+    // menu backdrop lights: a warm key from the camera's left, a cool rim from behind the operator
+    this.menuKey.castShadow = false;
+    this.scene.add(this.menuKey, this.menuKey.target, this.menuRim);
 
     // volumetric haze: a faint light shaft ahead of the muzzle, plus dust motes that only show inside the beam
     this.shaft = new THREE.Mesh(beamGeometry(10, 0.2, 32), beamMaterial(10, 0xbcd0ff, 0.11)); // wide spill haze
@@ -271,7 +297,7 @@ export class Game {
    */
   private loadRealAssets(mats: Record<string, THREE.Material>): void {
     // only the scanned sets this map's surfaces use are downloaded (cached for the session)
-    void loadRealTextures(textureIdsOf(this.map)).then((sets) => {
+    const textures = loadRealTextures(textureIdsOf(this.map)).then((sets) => {
       for (const [id, set] of Object.entries(sets) as [TexId, NonNullable<(typeof sets)[TexId]>][]) {
         const mat = mats[id];
         if (!mat) continue;
@@ -301,7 +327,7 @@ export class Game {
         m.needsUpdate = true;
       }
     });
-    void loadHDRI('hdri/abandoned_tiled_room_1k.hdr').then((tex) => {
+    const hdri = loadHDRI('hdri/abandoned_tiled_room_1k.hdr').then((tex) => {
       if (!tex) return;
       const pmrem = new THREE.PMREMGenerator(this.renderer);
       const env = pmrem.fromEquirectangular(tex).texture;
@@ -312,6 +338,48 @@ export class Game {
       this.view.scene.environment = env;
       this.view.scene.environmentIntensity = 0.9;
     });
+    // the loading screen waits for these (and for nothing else)
+    const loads = [textures, hdri];
+    this.assetLoads = loads;
+    this.assetsSettled = false;
+    void Promise.allSettled(loads).then(() => {
+      if (this.assetLoads === loads) this.assetsSettled = true;
+    });
+  }
+
+  /** True once the current level's textures and reflections are in. */
+  assetsReady(): boolean {
+    return this.assetsSettled;
+  }
+
+  /** Resolves when the current level's assets have finished loading (or failed). */
+  async whenReady(): Promise<void> {
+    await Promise.allSettled(this.assetLoads);
+  }
+
+  /** Push the player's settings into the renderer and the look code. */
+  applySettings(v: SettingsValues): void {
+    this.sensitivity = v.sensitivity;
+    this.quality = v.quality;
+    this.applyQuality();
+  }
+
+  /** Resolution scale and shadow detail for the current quality preset (the menu backdrop renders lighter). */
+  private applyQuality(): void {
+    const q = QUALITY[this.quality];
+    const base = Math.min(window.devicePixelRatio || 1, this.input.isTouch ? 1 : 1.5);
+    const ratio = Math.max(0.5, base * q.scale * (this.mode === 'lobby' ? 0.75 : 1));
+    if (Math.abs(ratio - this.renderer.getPixelRatio()) > 0.01) {
+      this.renderer.setPixelRatio(ratio);
+      this.resize();
+    }
+    const spot = this.spot;
+    spot.castShadow = q.shadow > 0;
+    if (q.shadow > 0 && spot.shadow.mapSize.x !== q.shadow) {
+      spot.shadow.mapSize.set(q.shadow, q.shadow);
+      spot.shadow.map?.dispose();
+      spot.shadow.map = null;
+    }
   }
 
   private applyTheme(): void {
@@ -523,6 +591,7 @@ export class Game {
     const sp = this.map.spawns[0]!;
     this.place([sp.pos[0], sp.pos[1], sp.pos[2]], sp.yaw);
     this.hud.countdown(n);
+    this.applyQuality();
   }
 
   private addOperator(id: number, pos: Vec3, yaw: number): void {
@@ -607,6 +676,7 @@ export class Game {
     this.hurt = 0;
     this.recoilPitch = this.recoilYaw = 0;
     this.mode = 'match';
+    this.applyQuality();
     this.view.root.visible = true;
     this.opCount = m.players.filter((p) => !p.bot).length;
     this.scoreboard = false;
@@ -680,6 +750,7 @@ export class Game {
     this.scoreboard = false;
     this.view.root.visible = false;
     this.hud.countdown(null);
+    this.applyQuality();
   }
 
   resize(): void {
@@ -732,7 +803,7 @@ export class Game {
     this.hp = me.hp;
 
     // look
-    const sens = SENS * (1 - 0.35 * this.adsT);
+    const sens = SENS * this.sensitivity * (1 - 0.35 * this.adsT);
     this.yaw = wrapAngle(this.yaw - inp.dx * sens);
     this.pitch = clamp(this.pitch - inp.dy * sens, -1.45, 1.45);
     // smoothed turn rate, in screen widths per second (drives the shutter blur)
@@ -961,6 +1032,8 @@ export class Game {
       if (inp.hit('KeyE')) this.net.send({ t: 'interact' });
     } else if (h.state === 1 && h.by === this.net.pid) this.hud.prompt('SECURING HOSTAGE', h.progress);
     else this.hud.prompt(null);
+    this.hud.setCompass((-this.yaw * 180) / Math.PI, this.compassMarks());
+    this.hud.setVignette(Math.max(this.hurt, this.hp <= 35 && !this.dead ? 0.32 + 0.1 * Math.sin(time * 4) : 0));
     this.hud.setAmmo(this.ammo, this.reserve, reloading);
     this.hud.setHealth(this.hp);
     this.hud.setStance(`${this.crouch ? 'CROUCH' : this.sprint ? 'SPRINT' : 'STAND'} · LIGHT ${this.flashlightOn ? 'ON' : 'OFF'}`);
@@ -984,6 +1057,33 @@ export class Game {
       );
       if (this.scoreboard) this.hud.setScoreboard(this.scoreboardHtml());
     }
+  }
+
+  /** Objective markers for the compass: the hostage, then the nearest extraction point. */
+  private compassMarks(): CompassMarker[] {
+    marks.length = 0;
+    const add = (x: number, z: number, kind: CompassMarker['kind']): void => {
+      const dx = x - this.pos.x;
+      const dz = z - this.pos.z;
+      marks.push({ bearing: (Math.atan2(dx, -dz) * 180) / Math.PI, dist: Math.hypot(dx, dz), kind });
+    };
+    const ms = this.missionState;
+    if (ms) {
+      if (ms.stage === 1) add(this.map.hostage.pos[0], this.map.hostage.pos[2], 'hostage');
+      else if (ms.stage === 2 && this.mission) {
+        let best: Vec3 | null = null;
+        let bestD = Infinity;
+        for (const e of this.mission.extraction) {
+          const d = Math.hypot(e[0] - this.pos.x, e[2] - this.pos.z);
+          if (d < bestD) {
+            bestD = d;
+            best = e;
+          }
+        }
+        if (best) add(best[0], best[2], 'extract');
+      }
+    } else if (this.remote.hostage.state !== 2) add(this.map.hostage.pos[0], this.map.hostage.pos[2], 'hostage');
+    return marks;
   }
 
   /** Time-warning radio lines driven by the match clock (the mission's own countdown in a campaign match). */
@@ -1116,35 +1216,85 @@ export class Game {
     this.motes.geometry.attributes.color!.needsUpdate = true;
   }
 
-  private updateIdle(time: number): void {
+  /** Menu backdrop: the camera dollies slowly past a lit operator; the match countdown keeps the spawn view. */
+  private updateIdle(dt: number, time: number): void {
     const cam = this.camera;
-    if (this.mode === 'lobby') {
-      // slow drift in front of the map's first spawn, so the lobby backdrop shows the selected level
-      const sp = this.map.spawns[0]!;
-      const k = this.map.name === 'compound_v1' ? 0.5 : 0.8;
-      cam.position.set(sp.pos[0] + Math.sin(time * 0.07) * k, sp.pos[1] + 1.58 + Math.sin(time * 1.3) * 0.006, sp.pos[2] + k * 0.6);
-      cam.rotation.set(Math.sin(time * 0.17) * 0.03, sp.yaw + Math.sin(time * 0.11) * 0.2 + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
-    } else if (this.mode === 'countdown') {
-      cam.position.set(this.pos.x, this.pos.y + PLAYER.eye + Math.sin(time * 1.3) * 0.006, this.pos.z);
-      cam.rotation.set(0, this.yaw + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
+    const inMenu = this.mode === 'lobby';
+    if (this.menuOp) this.menuOp.root.visible = inMenu;
+    if (inMenu) {
+      const shot = MENU_SHOTS[this.map.name] ?? MENU_SHOTS.compound_v1!;
+      const a = shot.from;
+      const b = shot.to;
+      this.menuT += dt;
+      const s = this.reducedMotion ? 0.5 : 0.5 - 0.5 * Math.cos((this.menuT * Math.PI * 2) / 52);
+      const portrait = cam.aspect < 1;
+      cam.position.set(a[0] + (b[0] - a[0]) * s, a[1] + (b[1] - a[1]) * s + Math.sin(time * 1.1) * 0.005, a[2] + (b[2] - a[2]) * s);
+      const midX = (a[0] + b[0]) / 2;
+      const midZ = (a[2] + b[2]) / 2;
+      let dx = shot.op[0] - midX;
+      let dz = shot.op[2] - midZ;
+      const len = Math.hypot(dx, dz) || 1;
+      dx /= len;
+      dz /= len;
+      // aim left of the operator (the navigation sits on the left), so they stand in the right third
+      const side = portrait ? 0 : 0.4;
+      cam.lookAt(tmpA.set(shot.op[0] + dz * side, shot.op[1] + (portrait ? 0.95 : 0.98), shot.op[2] - dx * side));
+      cam.rotateZ(Math.sin(time * 0.21) * 0.005);
+      cam.fov = portrait ? 62 : 44;
+
+      const op = (this.menuOp ??= this.makeMenuOperator());
+      op.root.visible = true;
+      op.root.position.set(shot.op[0], shot.op[1], shot.op[2]);
+      op.root.rotation.y = Math.atan2(-(midX - shot.op[0]), -(midZ - shot.op[2])) + shot.turn;
+      op.update(dt, 0, false);
+      // warm key: from the camera side, swung 40 degrees to the operator's right; cool rim from behind
+      const c = Math.cos(0.7);
+      const sn = Math.sin(0.7);
+      const kx = -dx * c - dz * sn;
+      const kz = -dz * c + dx * sn;
+      this.menuKey.position.set(shot.op[0] + kx * 3.1, shot.op[1] + 2.6, shot.op[2] + kz * 3.1);
+      this.menuKey.target.position.set(shot.op[0], shot.op[1] + 1.25, shot.op[2]);
+      this.menuKey.intensity = 95;
+      this.menuRim.position.set(shot.op[0] + dx * 2.3 + dz * 1.5, shot.op[1] + 2.2, shot.op[2] + dz * 2.3 - dx * 1.5);
+      this.menuRim.intensity = 34;
+    } else {
+      this.menuKey.intensity = 0;
+      this.menuRim.intensity = 0;
+      if (this.mode === 'countdown') {
+        cam.position.set(this.pos.x, this.pos.y + PLAYER.eye + Math.sin(time * 1.3) * 0.006, this.pos.z);
+        cam.rotation.set(0, this.yaw + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
+        cam.fov = 78;
+      }
     }
-    cam.fov = 78;
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
     const fwd = cam.getWorldDirection(tmpA);
     this.beamDir.lerp(fwd, damp(16, 0.016)).normalize();
-    this.flashI += (1 - this.flashI) * 0.2;
+    // the weapon light is only a soft fill in the menu
+    this.flashI += ((inMenu ? 0.3 : 1) - this.flashI) * 0.2;
     this.spot.intensity = FLASH_I * this.flashI;
     this.spot.position.copy(cam.position).addScaledVector(fwd, 0.25);
     this.spot.position.y -= 0.12;
     this.spot.target.position.copy(this.spot.position).addScaledVector(this.beamDir, 10);
     this.updateBeamFx(time);
     this.hurt = Math.max(0, this.hurt - 0.02);
-    this.exposure += (1.1 * this.map.theme.exposure - this.exposure) * 0.02;
+    this.exposure += ((inMenu ? 0.95 : 1.1) * this.map.theme.exposure - this.exposure) * 0.02;
+  }
+
+  private makeMenuOperator(): Humanoid {
+    const h = buildHumanoid('operator');
+    h.setFlashlight(false);
+    this.scene.add(h.root);
+    return h;
   }
 
   // ------------------------------------------------------------------ frame
   frame(dt: number, time: number): void {
+    const now = performance.now();
+    const real = Math.min(Math.max((now - this.lastFrameAt) / 1000, 0), 0.25);
+    // backdrop: half rate is plenty (the clock only advances on rendered frames)
+    if (this.mode === 'lobby' && real * 1000 < MENU_FRAME_MS) return;
+    this.lastFrameAt = now;
     dt = Math.min(Math.max(dt, 0), 0.25);
     if (this.mode === 'match') {
       if (dt <= 0.05) this.updateMatch(dt, time);
@@ -1156,7 +1306,7 @@ export class Game {
           this.input.consumeStep();
         }
       }
-    } else this.updateIdle(time);
+    } else this.updateIdle(real, time);
     if (this.mode === 'match') {
       this.pickups.update(time, dt);
       this.beacons.update(time);

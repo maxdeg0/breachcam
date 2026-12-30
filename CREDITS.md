@@ -32,9 +32,16 @@ service terms for the TTS service and to the edge-tts project for its own licenc
 
 ## Fonts
 
-No font files are bundled. The interface uses the system monospace stack declared in `src/styles.css`
-(`ui-monospace`, `SF Mono`, `Cascadia Mono`, `Menlo`, `Consolas`, `Liberation Mono`): whichever of those the player's
-device provides.
+The interface fonts are self-hosted in `public/assets/fonts/` (WOFF2). All four families are licensed under the
+**SIL Open Font License, Version 1.1** (<https://openfontlicense.org/>); the licence text ships next to each family
+as `OFL-<Family>.txt`, and the copyright notices are reproduced below.
+
+| Files | Family | Copyright | Used for |
+|---|---|---|---|
+| `BebasNeue-Regular.woff2` | Bebas Neue | Copyright © 2010 by Dharma Type (Ryoichi Tsunekawa) | display headings |
+| `BarlowCondensed-SemiBold.woff2`, `BarlowCondensed-Bold.woff2` | Barlow Condensed | Copyright © 2017 The Barlow Project Authors (Jeremy Tribby) | navigation, buttons, HUD |
+| `Barlow-Regular.woff2`, `Barlow-Medium.woff2` | Barlow | Copyright © 2017 The Barlow Project Authors (Jeremy Tribby) | body copy |
+| `IBMPlexMono-Regular.woff2` | IBM Plex Mono | Copyright © 2017 IBM Corp. with Reserved Font Name "Plex" | tactical labels |
 
 ## Poly Haven — CC0 1.0 (public domain)
 

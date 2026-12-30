@@ -3,45 +3,49 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
-    <title>BREACHCAM // AXON-SIM</title>
+    <meta name="theme-color" content="#05070a" />
+    <meta name="description" content="BREACHCAM — tactical bodycam shooter. Solo campaign, team deathmatch and co-op hostage rescue." />
+    <title>BREACHCAM // Tactical Bodycam Shooter</title>
     <link rel="icon" href="data:," />
+    <link rel="preload" href="/assets/fonts/BebasNeue-Regular.woff2" as="font" type="font/woff2" crossorigin />
+    <link rel="preload" href="/assets/fonts/BarlowCondensed-SemiBold.woff2" as="font" type="font/woff2" crossorigin />
   </head>
   <body>
     <canvas id="view"></canvas>
     <div id="hud" class="hidden"></div>
-    <div id="menu"></div>
-    <div id="lobby" class="hidden"></div>
-    <div id="results" class="hidden"></div>
-    <div id="campaign" class="hidden"></div>
+    <div id="menu" class="screen"></div>
+    <div id="lobby" class="screen hidden"></div>
+    <div id="results" class="screen hidden"></div>
+    <div id="campaign" class="screen hidden"></div>
     <div id="pause" class="hidden">
       <div class="pause-box">
-        <div class="pause-title">OPTICS STANDBY</div>
-        <div class="pause-sub">CLICK TO RESUME FEED</div>
-        <div class="pause-keys">WASD move · SHIFT sprint · C crouch · LMB fire · RMB aim · R reload · F light · E secure hostage</div>
+        <div class="pause-head">
+          <div><span class="lbl">FEED PAUSED</span><h1 class="pause-title">OPTICS STANDBY</h1></div>
+          <button type="button" class="btn primary big" id="pause-resume">RESUME FEED</button>
+        </div>
         <div class="pause-settings" id="pause-audio"></div>
       </div>
     </div>
     <div id="settings" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
-      <div class="dlg-box">
-        <h2 class="dlg-title" id="settings-title">SETTINGS</h2>
-        <section>
-          <h3>AUDIO</h3>
-          <div id="settings-audio"></div>
-        </section>
-        <section>
-          <h3>CONTROLS</h3>
-          <p>WASD move · SHIFT sprint · C crouch · LMB fire · RMB aim · R reload · F light · E secure hostage · ESC release mouse</p>
-        </section>
-        <button type="button" class="btn" id="settings-close" data-close data-autofocus data-sound="back">CLOSE</button>
+      <div class="dlg">
+        <header class="dlg-head">
+          <div><span class="lbl">BREACHCAM // SYSTEM</span><h2 class="dlg-title" id="settings-title">SETTINGS</h2></div>
+          <button type="button" class="icon-btn" id="settings-close" data-close data-autofocus data-sound="back" aria-label="Close settings"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13" /></svg></button>
+        </header>
+        <div class="dlg-body" id="settings-audio"></div>
       </div>
     </div>
     <div id="credits" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="credits-title">
-      <div class="dlg-box">
-        <h2 class="dlg-title" id="credits-title">CREDITS</h2>
+      <div class="dlg">
+        <header class="dlg-head">
+          <div><span class="lbl">BREACHCAM // ATTRIBUTION</span><h2 class="dlg-title" id="credits-title">CREDITS</h2></div>
+          <button type="button" class="icon-btn" id="credits-close" data-close data-autofocus data-sound="back" aria-label="Close credits"><svg class="ico" viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="square" aria-hidden="true"><path d="M5.5 5.5l13 13M18.5 5.5l-13 13" /></svg></button>
+        </header>
         <div class="dlg-body" id="credits-body" tabindex="0"></div>
-        <button type="button" class="btn" id="credits-close" data-close data-autofocus data-sound="back">CLOSE</button>
       </div>
     </div>
+    <div id="loading" class="hidden"></div>
+    <div id="veil" aria-hidden="true"><span class="veil-label"></span></div>
     <script type="module" src="/src/main.ts"></script>
   </body>
 </html>

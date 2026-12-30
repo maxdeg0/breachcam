@@ -1,11 +1,17 @@
-// The header shared by the main menu and the multiplayer screen: brand, connection state, audio controls.
-// `prefix` keeps the element ids unique per screen.
-export function headerHtml(prefix: string, extra = ''): string {
-  return `<div class="lobby-head"><div class="brand">BREACH<b>CAM</b></div><div class="tag">AXON-SIM // TACTICAL BODYCAM</div>
-      <div class="conn" id="${prefix}-conn">OFFLINE</div>
-      <div class="head-actions">
-        <button type="button" class="btn ghost mini" id="${prefix}-mute" aria-pressed="false">AUDIO ON</button>
-        <button type="button" class="btn ghost mini" id="${prefix}-settings">SETTINGS</button>
-        <button type="button" class="btn ghost mini" id="${prefix}-credits">CREDITS</button>
-      </div>${extra}</div>`;
+// The top bar shared by the in-game screens (multiplayer, campaign): back, screen title, connection state,
+// players online and the audio / settings / credits controls. `prefix` keeps the element ids unique per screen.
+import { ICON } from './icons';
+
+export function headerHtml(prefix: string, title: string, kicker: string, backId = 'l-back', onlineId = 'l-online'): string {
+  return `<header class="top">
+      <button type="button" class="chip back" id="${backId}" data-sound="back">${ICON.back}<span>MENU</span></button>
+      <div class="screen-title"><span class="lbl">${kicker}</span><h1>${title}</h1></div>
+      <div class="top-right">
+        <div class="conn" id="${prefix}-conn">OFFLINE</div>
+        ${onlineId ? `<div class="online" id="${onlineId}">0 PLAYERS ONLINE</div>` : ''}
+        <button type="button" class="chip" id="${prefix}-mute" aria-pressed="false"></button>
+        <button type="button" class="chip" id="${prefix}-settings">${ICON.sliders}<span>SETTINGS</span></button>
+        <button type="button" class="chip" id="${prefix}-credits">${ICON.info}<span>CREDITS</span></button>
+      </div>
+    </header>`;
 }

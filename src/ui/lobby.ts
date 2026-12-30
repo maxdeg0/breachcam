@@ -5,6 +5,7 @@ import type { LobbyBot, LobbyInfo, LobbyPlayer, PlayerStats, RoomMode, ServerMsg
 import type { NetClient } from '../net/net';
 import { fetchLeaderboard, fetchMatches, type LeaderboardRow, type MatchInfo } from './api';
 import { headerHtml } from './header';
+import { ICON } from './icons';
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
@@ -18,7 +19,7 @@ export const MODE_BLURB: Record<string, string> = {
   tdm: 'Two teams, bots fill every empty slot. First to 20 kills.',
   coop: 'Squad up with AI operators: clear, rescue the hostage, extract.',
 };
-export const thumbUrl = (id: string): string => `/assets/thumbs/${id}.jpg`;
+export const thumbUrl = (id: string): string => `/assets/maps/${id}.jpg`;
 
 /** Leaderboard (real humans only, straight from the database) + recent matches. */
 export async function renderBoard(board: HTMLElement, matches: HTMLElement, me: string): Promise<void> {
@@ -28,13 +29,16 @@ export async function renderBoard(board: HTMLElement, matches: HTMLElement, me: 
     ? rows
         .map(
           (r) =>
-            `<tr class="${r.username.toLowerCase() === mine ? 'me' : ''}${r.rank === 1 ? ' top' : ''}"><td>${r.rank}</td><td class="name">${esc(r.username.toUpperCase())}</td><td>${r.kills}</td><td>${r.deaths}</td><td>${r.kd.toFixed(1)}</td><td>${Math.round(r.accuracy * 100)}%</td><td>${r.wins}</td><td>${r.hostages_rescued}</td></tr>`,
+            `<tr class="${r.username.toLowerCase() === mine ? 'me' : ''}${r.rank === 1 ? ' top' : ''}"><td class="rk">${String(r.rank).padStart(2, '0')}</td><td class="name">${esc(r.username.toUpperCase())}</td><td>${r.kills}</td><td>${r.deaths}</td><td>${r.kd.toFixed(1)}</td><td>${Math.round(r.accuracy * 100)}%</td><td>${r.wins}</td><td>${r.hostages_rescued}</td></tr>`,
         )
         .join('')
     : '<tr><td colspan="8" class="empty">No operators on record yet. Play a match to appear.</td></tr>';
   matches.innerHTML = recent.length
     ? recent
-        .map((m) => `<div class="m"><span>#${m.id}</span><span>${esc(m.room_code)}</span><span>${esc(MODE_LABEL[m.mode] ?? m.mode)}</span><span>${m.players.length} OP${m.players.length === 1 ? '' : 'S'}</span><span class="w">${m.winner_name && m.winner_name !== 'HOSTILES' ? `WIN ${esc(m.winner_name.toUpperCase())}` : 'FAILED'}</span></div>`)
+        .map(
+          (m) =>
+            `<div class="m"><span class="m-id">#${m.id}</span><span class="m-room">${esc(m.room_code)}</span><span class="m-mode">${esc(MODE_LABEL[m.mode] ?? m.mode)}</span><span class="m-ops">${m.players.length} OP${m.players.length === 1 ? '' : 'S'}</span><span class="m-w ${m.winner_name && m.winner_name !== 'HOSTILES' ? 'win' : 'loss'}">${m.winner_name && m.winner_name !== 'HOSTILES' ? `WIN ${esc(m.winner_name.toUpperCase())}` : 'FAILED'}</span></div>`,
+        )
         .join('')
     : '<div class="empty">No matches yet.</div>';
 }
@@ -75,44 +79,45 @@ export class Lobby {
       /* storage may be blocked */
     }
     root.innerHTML = `
-      ${headerHtml('snd', '<button type="button" class="btn ghost mini" id="l-back">◂ MENU</button><div class="online" id="l-online">0 PLAYERS ONLINE</div>')}
-      <div class="lobby-main">
-        <section class="panel">
-          <h2>MODE</h2>
+      ${headerHtml('snd', 'MULTIPLAYER', 'SESSION BROWSER')}
+      <div class="mp">
+        <section class="mp-setup">
+          <h2 class="lbl">01 // MODE</h2>
           <div class="modes" id="l-modes">
-            <button type="button" class="mode" data-mode="tdm"><b>TEAM DEATHMATCH</b><span>${esc(MODE_BLURB.tdm!)}</span></button>
-            <button type="button" class="mode" data-mode="coop"><b>CO-OP HOSTAGE RESCUE</b><span>${esc(MODE_BLURB.coop!)}</span></button>
+            <button type="button" class="mode" data-mode="tdm"><span class="mode-idx">A</span><b>TEAM DEATHMATCH</b><span>${esc(MODE_BLURB.tdm!)}</span></button>
+            <button type="button" class="mode" data-mode="coop"><span class="mode-idx">B</span><b>CO-OP HOSTAGE RESCUE</b><span>${esc(MODE_BLURB.coop!)}</span></button>
           </div>
-          <button class="btn primary big" id="l-quick">QUICK MATCH</button>
-          <div class="hint">Joins an open room for this mode and map, or opens one. AI bots fill every empty slot.</div>
-          <h2>MAP <span class="sub">PICK ONE</span></h2>
+          <h2 class="lbl">02 // MAP</h2>
           <div class="maps" id="l-maps"></div>
-          <h2>ROOM</h2>
-          <button class="btn" id="l-create">CREATE ROOM</button>
-          <div class="row" style="margin-top:8px"><input id="l-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code" /><button class="btn" id="l-join" style="margin-top:0;width:110px">JOIN</button></div>
-          <div class="err" id="l-err" role="alert"></div>
+          <div class="mp-go">
+            <button type="button" class="btn primary big" id="l-quick">${ICON.bolt}<span>QUICK MATCH</span></button>
+            <div class="mp-alt">
+              <button type="button" class="btn" id="l-create">${ICON.plus}<span>CREATE ROOM</span></button>
+              <div class="code"><input id="l-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" aria-label="Room code" /><button type="button" class="btn" id="l-join">JOIN</button></div>
+            </div>
+            <p class="hint">Quick Match joins an open room for this mode and map, or opens one. AI bots fill every empty slot.</p>
+            <div class="err" id="l-err" role="alert"></div>
+          </div>
         </section>
-        <section class="panel">
-          <h2>OPEN ROOMS <span class="sub">LIVE · CLICK TO JOIN</span></h2>
+        <section class="mp-rooms">
+          <h2 class="lbl">OPEN ROOMS <span>LIVE · CLICK TO JOIN</span></h2>
           <div class="rooms" id="l-rooms"><div class="empty">No open rooms. Start one with QUICK MATCH.</div></div>
-          <h2>YOUR ROOM <em id="l-roomcode">-----</em></h2>
-          <div class="roster" id="l-roster"><div class="empty">Not in a room. QUICK MATCH, create a room, or join one from the list.</div></div>
-          <button class="btn primary big" id="l-deploy" disabled>DEPLOY</button>
-          <div class="row">
-            <button class="btn" id="l-invite" disabled>INVITE</button>
-            <button class="btn ghost" id="l-leave" disabled>LEAVE ROOM</button>
+          <div class="roombox">
+            <h2 class="lbl">YOUR ROOM <em id="l-roomcode">-----</em></h2>
+            <div class="roster" id="l-roster"><div class="empty">Not in a room. QUICK MATCH, create a room, or join one from the list.</div></div>
+            <div class="room-actions">
+              <button type="button" class="btn primary big" id="l-deploy" disabled>${ICON.play}<span>DEPLOY</span></button>
+              <div class="row">
+                <button type="button" class="btn" id="l-invite" disabled>${ICON.link}<span>INVITE</span></button>
+                <button type="button" class="btn ghost" id="l-leave" disabled>${ICON.exit}<span>LEAVE ROOM</span></button>
+              </div>
+            </div>
+            <div class="invitebox hidden" id="l-invitebox">
+              <label for="l-invlink" class="lbl">INVITE LINK — ANYONE WHO OPENS IT JOINS THIS ROOM</label>
+              <input id="l-invlink" readonly aria-label="Invite link" />
+              <div class="invmsg" id="l-invmsg" role="status"></div>
+            </div>
           </div>
-          <div class="invitebox hidden" id="l-invitebox">
-            <label for="l-invlink">INVITE LINK — ANYONE WHO OPENS IT JOINS THIS ROOM</label>
-            <input id="l-invlink" readonly aria-label="Invite link" />
-            <div class="invmsg" id="l-invmsg" role="status"></div>
-          </div>
-        </section>
-        <section class="panel">
-          <h2>LEADERBOARD <span class="sub">HUMANS ONLY · LIVE FROM DB</span></h2>
-          <table><thead><tr><th>#</th><th>CALLSIGN</th><th>K</th><th>D</th><th>K/D</th><th>ACC</th><th>W</th><th>RESCUES</th></tr></thead><tbody id="l-board"></tbody></table>
-          <h2>RECENT MATCHES <span class="sub">SAVED IN SQLITE</span></h2>
-          <div class="matches" id="l-matches"><div class="empty">No matches yet.</div></div>
         </section>
       </div>`;
     for (const n of root.querySelectorAll<HTMLElement>('[id^="l-"]')) this.el[n.id.slice(2)] = n;
@@ -145,7 +150,7 @@ export class Lobby {
     });
     click('leave', () => this.net.send({ t: 'lobby_leave' }));
     click('invite', () => void this.invite());
-    this.el.maps!.innerHTML = MAP_LIST.map((m) => `<button type="button" class="map" data-map="${esc(m.id)}"><img src="${thumbUrl(m.id)}" alt="" loading="lazy" /><b>${esc(m.title.toUpperCase())}</b><span>${esc(m.description)}</span></button>`).join('');
+    this.el.maps!.innerHTML = MAP_LIST.map((m, i) => `<button type="button" class="map" data-map="${esc(m.id)}"><img src="${thumbUrl(m.id)}" alt="" loading="lazy" /><span class="map-shade"></span><span class="map-idx">${String(i + 1).padStart(2, '0')}</span><span class="map-text"><b>${esc(m.title.toUpperCase())}</b><span>${esc(m.description)}</span></span></button>`).join('');
     this.el.maps!.addEventListener('click', (e) => {
       const id = (e.target as HTMLElement).closest<HTMLElement>('.map')?.dataset.map;
       if (!id || !isMapId(id)) return;
@@ -258,15 +263,13 @@ export class Lobby {
 
   show(v: boolean): void {
     if (v && this.timers.length) {
-      void this.refreshBoard();
       this.root.classList.remove('hidden');
       return;
     }
     this.root.classList.toggle('hidden', !v);
     if (v) {
-      void this.refreshBoard();
       this.net.send({ t: 'lobby_list' });
-      this.timers.push(window.setInterval(() => void this.refreshBoard(), 10000));
+      this.timers.push(window.setInterval(() => this.net.send({ t: 'lobby_list' }), 8000));
     } else {
       this.timers.forEach((t) => window.clearInterval(t));
       this.timers = [];
@@ -329,7 +332,7 @@ export class Lobby {
     (this.el.quick as HTMLButtonElement).disabled = inRoom;
     for (const id of ['create', 'join']) (this.el[id] as HTMLButtonElement).disabled = inRoom;
     (this.el.deploy as HTMLButtonElement).disabled = !(isHost && this.room!.status === 'lobby');
-    (this.el.deploy as HTMLButtonElement).textContent = !inRoom ? 'DEPLOY' : waiting ? 'MATCH IN PROGRESS' : isHost ? 'DEPLOY' : 'WAITING FOR HOST';
+    (this.el.deploy as HTMLButtonElement).querySelector('span')!.textContent = !inRoom ? 'DEPLOY' : waiting ? 'MATCH IN PROGRESS' : isHost ? 'DEPLOY' : 'WAITING FOR HOST';
     (this.el.leave as HTMLButtonElement).disabled = !inRoom;
     (this.el.invite as HTMLButtonElement).disabled = !inRoom;
   }
@@ -341,7 +344,7 @@ export class Lobby {
   }
 
   private bot(b: LobbyBot): string {
-    return `<div class="op bot"><span class="n">${esc(b.username)}</span><span class="m">AI</span></div>`;
+    return `<div class="op bot"><span class="n">${esc(b.username)}</span><span class="m">${ICON.bot}AI</span></div>`;
   }
 
   private team(title: string, cls: string, humans: LobbyPlayer[], bots: LobbyBot[], hostId: number): string {
@@ -443,19 +446,15 @@ export class Lobby {
       }
     }
     this.el.invmsg!.textContent = copied ? 'LINK COPIED — SEND IT TO A FRIEND' : 'LINK SELECTED — PRESS CTRL+C (OR LONG-PRESS → COPY)';
+    this.el.invitebox!.classList.toggle('ok', copied);
     this.el.invmsg!.classList.toggle('ok', copied);
-    this.el.invite!.textContent = copied ? 'COPIED ✓' : 'INVITE';
+    this.el.invite!.querySelector('span')!.textContent = copied ? 'COPIED' : 'INVITE';
     this.el.invite!.classList.toggle('ok', copied);
     window.clearTimeout(this.inviteTimer);
     this.inviteTimer = window.setTimeout(() => {
-      this.el.invite!.textContent = 'INVITE';
+      this.el.invite!.querySelector('span')!.textContent = 'INVITE';
       this.el.invite!.classList.remove('ok');
     }, 2500);
-  }
-
-  async refreshBoard(): Promise<void> {
-    if (this.root.classList.contains('hidden')) return;
-    await renderBoard(this.el.board!, this.el.matches!, this.callsign || this.net.username);
   }
 }
 

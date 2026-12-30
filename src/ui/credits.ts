@@ -22,7 +22,9 @@ export const CREDITS: CreditSection[] = [
   {
     title: 'Fonts',
     items: [
-      "No font files are bundled. The interface uses the system monospace stack (ui-monospace, SF Mono, Cascadia Mono, Menlo, Consolas, Liberation Mono) supplied by the player's device.",
+      'Bebas Neue, Barlow Condensed, Barlow and IBM Plex Mono are bundled with the game (public/assets/fonts) under the SIL Open Font License 1.1.',
+      'Bebas Neue — Ryoichi Tsunekawa (Dharma Type). Barlow and Barlow Condensed — Jeremy Tribby (The Barlow Project Authors). IBM Plex Mono — IBM Corp.',
+      'The licence texts ship next to the font files (OFL-*.txt); the full list is in CREDITS.md.',
     ],
   },
   {

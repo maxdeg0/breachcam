@@ -12,6 +12,8 @@ import { ASSETS, RADIO_LINES, isLoopKey } from './manifest';
 import { REVERBS, buildImpulse } from './reverb';
 
 export interface AudioVolumes {
+  /** 0..1 overall level (everything is scaled by it) */
+  master: number;
   /** 0..1 */
   music: number;
   /** 0..1 (also scales the radio voice) */
@@ -99,7 +101,7 @@ export class GameAudio {
   private radioToken = 0;
   private radioVoice: { src: AudioBufferSourceNode | null; gain: GainNode | null; timer: number } | null = null;
   private lastRadio = { key: '', at: 0 };
-  private vols: AudioVolumes = { music: 0.7, sfx: 0.85, muted: false };
+  private vols: AudioVolumes = { master: 0.9, music: 0.7, sfx: 0.85, muted: false };
   private scene: SceneId = 'menu';
   private profile: SceneProfile = profileFor('menu');
   private reverbId: ReverbId = 'none';
@@ -183,7 +185,7 @@ export class GameAudio {
     const ctx = new AC({ latencyHint: 'interactive' });
     this.ctx = ctx;
     this.master = ctx.createGain();
-    this.master.gain.value = this.vols.muted ? 0 : 1;
+    this.master.gain.value = this.vols.muted ? 0 : this.vols.master;
     // master compressor / limiter: keeps stacked gunshots and music from clipping
     const comp = (this.comp = ctx.createDynamicsCompressor());
     comp.threshold.value = -16;
@@ -249,7 +251,7 @@ export class GameAudio {
       try {
         const p = ctx.resume() as unknown;
         if (p && typeof (p as Promise<void>).catch === 'function') (p as Promise<void>).catch(() => {});
-        this.fade(this.master.gain, this.vols.muted ? 0 : 1, 0.4);
+        this.fade(this.master.gain, this.vols.muted ? 0 : this.vols.master, 0.4);
       } catch {
         /* ignore */
       }
@@ -279,6 +281,7 @@ export class GameAudio {
       const raw = window.localStorage.getItem(STORE_KEY);
       if (!raw) return;
       const v = JSON.parse(raw) as Partial<AudioVolumes>;
+      if (typeof v.master === 'number' && Number.isFinite(v.master)) this.vols.master = clamp01(v.master);
       if (typeof v.music === 'number' && Number.isFinite(v.music)) this.vols.music = clamp01(v.music);
       if (typeof v.sfx === 'number' && Number.isFinite(v.sfx)) this.vols.sfx = clamp01(v.sfx);
       if (typeof v.muted === 'boolean') this.vols.muted = v.muted;
@@ -291,8 +294,9 @@ export class GameAudio {
     return { ...this.vols };
   }
 
-  /** Set any of music / sfx (0..1) and muted; persisted in localStorage. */
+  /** Set any of master / music / sfx (0..1) and muted; persisted in localStorage. */
   setVolumes(v: Partial<AudioVolumes>): void {
+    if (typeof v.master === 'number' && Number.isFinite(v.master)) this.vols.master = clamp01(v.master);
     if (typeof v.music === 'number' && Number.isFinite(v.music)) this.vols.music = clamp01(v.music);
     if (typeof v.sfx === 'number' && Number.isFinite(v.sfx)) this.vols.sfx = clamp01(v.sfx);
     if (typeof v.muted === 'boolean') this.vols.muted = v.muted;
@@ -305,7 +309,7 @@ export class GameAudio {
       this.fade(this.musicBus.gain, this.vols.music, 0.08);
       this.fade(this.ambBus.gain, this.vols.music, 0.08);
       this.fade(this.sfxBus.gain, this.vols.sfx, 0.08);
-      this.fade(this.master.gain, this.vols.muted ? 0 : 1, 0.08);
+      this.fade(this.master.gain, this.vols.muted ? 0 : this.vols.master, 0.08);
     }
     this.onVolumes(this.getVolumes());
   }

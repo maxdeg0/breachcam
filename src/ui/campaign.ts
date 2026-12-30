@@ -4,6 +4,9 @@
 import { nextMission, xpForLevel, type MissionPlayerEnd } from '../../shared/missions';
 import type { ServerMsg } from '../../shared/protocol';
 import { fetchCampaign, fetchProgress, type CampaignMission, type ProgressInfo } from './api';
+import { headerHtml } from './header';
+import { ICON } from './icons';
+import { thumbUrl } from './lobby';
 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&#39;' })[c]!);
 const clock = (ms: number): string => {
@@ -40,19 +43,13 @@ export class Campaign {
   ) {
     root.innerHTML = `
       <div class="camp">
-        <div class="camp-head">
-          <div><div class="brand">BREACH<b>CAM</b></div><div class="tag">CAMPAIGN // SINGLE OPERATOR</div></div>
-          <div class="camp-level" id="c-level"></div>
-          <button type="button" class="btn ghost mini" id="c-back" data-sound="back">BACK TO LOBBY</button>
-        </div>
+        ${headerHtml('snd2', 'OPERATIONS', 'CAMPAIGN // SINGLE OPERATOR', 'c-back', '')}
+        <div class="camp-level" id="c-level"></div>
         <div class="camp-main">
-          <section class="panel camp-list">
-            <h2>MISSIONS <span class="sub">COMPLETE ONE TO UNLOCK THE NEXT</span></h2>
-            <div id="c-missions"></div>
-            <div class="err" id="c-err"></div>
-          </section>
-          <section class="panel camp-brief" id="c-brief" aria-live="polite"></section>
+          <nav class="camp-list" id="c-missions" aria-label="Missions"></nav>
+          <section class="camp-brief" id="c-brief" aria-live="polite"></section>
         </div>
+        <div class="err" id="c-err" role="alert"></div>
       </div>`;
     for (const n of root.querySelectorAll<HTMLElement>('[id^="c-"]')) this.el[n.id.slice(2)] = n;
     this.el.back!.addEventListener('click', () => {
@@ -130,21 +127,21 @@ export class Campaign {
     if (p) {
       const span = Math.max(1, p.xp_for_next_level - p.xp_for_level);
       const pct = Math.max(0, Math.min(100, ((p.xp - p.xp_for_level) / span) * 100));
-      this.el.level!.innerHTML = `<span>OPERATOR <b>${esc(p.username.toUpperCase())}</b> · LEVEL <b>${p.level}</b></span><div class="xpbar"><i style="width:${pct.toFixed(1)}%"></i></div><span class="dim">${p.xp} XP · NEXT LEVEL ${p.xp_for_next_level} XP</span>`;
-    } else this.el.level!.innerHTML = '<span class="dim">CONNECT TO LOAD YOUR PROGRESS</span>';
+      this.el.level!.innerHTML = `<div class="cl-text"><span class="lbl">OPERATOR ${esc(p.username.toUpperCase())}</span><b>LEVEL ${p.level}</b></div><div class="xp-bar"><i style="width:${pct.toFixed(1)}%"></i></div><span class="cl-xp">${p.xp} XP · NEXT LEVEL ${p.xp_for_next_level} XP</span>`;
+    } else this.el.level!.innerHTML = '<div class="cl-text"><span class="lbl">OPERATOR</span><b>NO RECORD</b></div><span class="cl-xp">CONNECT TO LOAD YOUR PROGRESS</span>';
 
     this.el.missions!.innerHTML = this.loading && !this.missions.length
-      ? '<div class="empty">Loading campaign…</div>'
+      ? '<div class="empty">LOADING CAMPAIGN…</div>'
       : this.missions
           .map((m) => {
             const row = this.row(m.id);
             const open = this.unlocked(m.id);
             const state = !open
-              ? `<span class="cm-state locked">LOCKED · COMPLETE LEVEL ${m.level - 1}</span>`
+              ? `<span class="cm-state locked">${ICON.lock}COMPLETE LEVEL ${m.level - 1} TO UNLOCK</span>`
               : row?.completed
-                ? `<span class="cm-state done">COMPLETED · BEST ${esc(row.best_rank ?? '—')} · ${row.best_time_ms !== null ? clock(row.best_time_ms) : '—'}</span>`
+                ? `<span class="cm-state done">${ICON.check}COMPLETED · BEST ${esc(row.best_rank ?? '—')} · ${row.best_time_ms !== null ? clock(row.best_time_ms) : '—'}</span>`
                 : `<span class="cm-state">${row?.attempts ? `${row.attempts} ATTEMPT${row.attempts === 1 ? '' : 'S'} · NOT COMPLETED` : 'READY'}</span>`;
-            return `<button type="button" class="cm${m.id === this.selected ? ' sel' : ''}${open ? '' : ' locked'}" data-id="${esc(m.id)}" aria-pressed="${m.id === this.selected}">
+            return `<button type="button" class="cm${m.id === this.selected ? ' sel' : ''}${open ? '' : ' locked'}" data-id="${esc(m.id)}" aria-pressed="${m.id === this.selected}" style="--thumb:url(${thumbUrl(m.map_id)})">
               <span class="cm-lvl">LEVEL ${m.level}</span><b>${esc(m.op_name)}</b>
               <span class="cm-meta">${esc(m.title.toUpperCase())} · ${esc(m.difficulty)} · ${m.enemy_count} HOSTILES · ${clock(m.time_limit_s * 1000)}</span>${state}</button>`;
           })
@@ -157,23 +154,33 @@ export class Campaign {
     }
     const row = this.row(m.id);
     const open = this.unlocked(m.id);
-    const stat = (label: string, value: string, note = ''): string => `<div><i>${label}</i><b>${value}</b>${note ? `<span>${note}</span>` : ''}</div>`;
+    const stat = (label: string, value: string, note = ''): string => `<div><dt>${label}</dt><dd>${value}${note ? `<small>${note}</small>` : ''}</dd></div>`;
     this.el.brief!.innerHTML = `
-      <div class="br-top"><span class="br-lvl">LEVEL ${m.level} · ${esc(m.title.toUpperCase())}</span><span class="br-diff d${m.difficulty_level}">${esc(m.difficulty)} ${pips(m.difficulty_level)}</span></div>
-      <h1 class="br-op">${esc(m.op_name)}</h1>
-      ${m.briefing.map((line) => `<p>${esc(line)}</p>`).join('')}
-      <h2>OBJECTIVES</h2>
-      <ol class="br-objs">${m.objectives.map((o) => `<li><b>${esc(o.label)}</b><span>${esc(o.detail)}</span></li>`).join('')}</ol>
-      <div class="br-stats">
-        ${stat('DIFFICULTY', esc(m.difficulty), pips(m.difficulty_level))}
-        ${stat('HOSTILES', String(m.enemy_count))}
-        ${stat('TIME LIMIT', clock(m.time_limit_s * 1000), `PAR ${clock(m.par_s * 1000)}`)}
-        ${stat('REWARD', `${m.rewards.xp} XP`, `FIRST CLEAR +${m.rewards.first_clear_bonus} XP`)}
-        ${stat('BEST RANK', row?.best_rank ? esc(row.best_rank) : '—', row?.completions ? `${row.completions} CLEAR${row.completions === 1 ? '' : 'S'}` : '')}
-        ${stat('BEST TIME', row?.best_time_ms !== null && row?.best_time_ms !== undefined ? clock(row.best_time_ms) : '—', row?.attempts ? `${row.attempts} ATTEMPT${row.attempts === 1 ? '' : 'S'}` : '')}
+      <div class="br-hero" style="background-image:url(${thumbUrl(m.map_id)})">
+        <div class="br-hero-text">
+          <span class="lbl">LEVEL ${m.level} // ${esc(m.title.toUpperCase())}</span>
+          <h2 class="br-op">${esc(m.op_name)}</h2>
+          <span class="br-diff d${m.difficulty_level}">${esc(m.difficulty)} <i>${pips(m.difficulty_level)}</i></span>
+        </div>
       </div>
-      <button type="button" class="btn primary big" id="c-deploy" ${open && !this.loading ? '' : 'disabled'}>${open ? 'DEPLOY' : `LOCKED · COMPLETE LEVEL ${m.level - 1} FIRST`}</button>
-      <div class="hint">RANKS S / A / B / C · TIME, ACCURACY AND DAMAGE TAKEN · HIGHER RANK, MORE XP</div>`;
+      <div class="br-body">
+        <div class="br-cols">
+          <div class="br-text"><h3 class="lbl">BRIEFING</h3>${m.briefing.map((line) => `<p>${esc(line)}</p>`).join('')}</div>
+          <div class="br-obj"><h3 class="lbl">OBJECTIVES</h3><ol class="br-objs">${m.objectives.map((o, i) => `<li><span class="br-n">${String(i + 1).padStart(2, '0')}</span><div><b>${esc(o.label)}</b><span>${esc(o.detail)}</span></div></li>`).join('')}</ol></div>
+        </div>
+        <dl class="br-stats">
+          ${stat('DIFFICULTY', esc(m.difficulty), pips(m.difficulty_level))}
+          ${stat('HOSTILES', String(m.enemy_count))}
+          ${stat('TIME LIMIT', clock(m.time_limit_s * 1000), `PAR ${clock(m.par_s * 1000)}`)}
+          ${stat('REWARD', `${m.rewards.xp} XP`, `FIRST CLEAR +${m.rewards.first_clear_bonus} XP`)}
+          ${stat('BEST RANK', row?.best_rank ? esc(row.best_rank) : '—', row?.completions ? `${row.completions} CLEAR${row.completions === 1 ? '' : 'S'}` : '')}
+          ${stat('BEST TIME', row?.best_time_ms !== null && row?.best_time_ms !== undefined ? clock(row.best_time_ms) : '—', row?.attempts ? `${row.attempts} ATTEMPT${row.attempts === 1 ? '' : 'S'}` : '')}
+        </dl>
+        <div class="br-go">
+          <button type="button" class="btn primary big" id="c-deploy" ${open && !this.loading ? '' : 'disabled'}>${open ? `${ICON.play}<span>DEPLOY</span>` : `${ICON.lock}<span>LOCKED · COMPLETE LEVEL ${m.level - 1} FIRST</span>`}</button>
+          <span class="hint">RANKS S / A / B / C · TIME, ACCURACY AND DAMAGE TAKEN · HIGHER RANK, MORE XP</span>
+        </div>
+      </div>`;
   }
 
   // ------------------------------------------------------------------ debrief
@@ -193,31 +200,35 @@ export class Campaign {
     const from = xpForLevel(level);
     const to = xpForLevel(level + 1);
     const pct = Math.max(0, Math.min(100, ((total - from) / Math.max(1, to - from)) * 100));
-    const stat = (label: string, value: string): string => `<div><i>${label}</i><b>${value}</b></div>`;
-    const unlock = ok && me?.unlocked && next ? `<div class="mr-note ok">UNLOCKED ▸ LEVEL ${next.level} · ${esc(next.opName)}</div>` : '';
-    const finale = ok && !next ? '<div class="mr-note ok">CAMPAIGN COMPLETE · ALL THREE OPERATIONS DONE</div>' : '';
+    const stat = (label: string, value: string): string => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+    const unlock = ok && me?.unlocked && next ? `<div class="mr-note ok">${ICON.check}<span>UNLOCKED · LEVEL ${next.level} · ${esc(next.opName)}</span></div>` : '';
+    const finale = ok && !next ? `<div class="mr-note ok">${ICON.trophy}<span>CAMPAIGN COMPLETE · ALL THREE OPERATIONS DONE</span></div>` : '';
     this.results.innerHTML = `
-      <div class="res-box mres">
-        <div class="res-title ${ok ? 'success' : 'failed'}">${ok ? 'MISSION COMPLETE' : 'MISSION FAILED'}</div>
-        <div class="res-sub">${esc(end.opName)} · LEVEL ${end.level} · ${REASON[end.reason] ?? esc(end.reason)}${ok ? '' : ` · ${end.hostilesLeft} HOSTILE${end.hostilesLeft === 1 ? '' : 'S'} LEFT`}</div>
+      <div class="res mres ${ok ? 'win' : 'loss'}">
+        <div class="res-head">
+          <span class="lbl">AFTER ACTION REPORT // LEVEL ${end.level} · ${esc(end.opName)}</span>
+          <h1 class="res-title ${ok ? 'success' : 'failed'}">${ok ? 'MISSION COMPLETE' : 'MISSION FAILED'}</h1>
+          <div class="res-sub">${REASON[end.reason] ?? esc(end.reason)}${ok ? '' : ` · ${end.hostilesLeft} HOSTILE${end.hostilesLeft === 1 ? '' : 'S'} LEFT`} · ${clock(end.duration * 1000)}</div>
+        </div>
         <div class="mr-grid">
-          <div class="mr-rank ${rank ? `rank-${rank}` : 'none'}">${rank ?? '—'}<span>${rank ? RANK_NOTE[rank] ?? '' : 'NO RANK'}</span></div>
-          <div class="mr-stats">
+          <div class="mr-rank ${rank ? `rank-${rank}` : 'none'}"><span class="lbl">RANK</span><b>${rank ?? '—'}</b><i>${rank ? RANK_NOTE[rank] ?? '' : 'NO RANK'}</i></div>
+          <dl class="mr-stats">
             ${stat('KILLS', String(me?.kills ?? 0))}
             ${stat('ACCURACY', `${Math.round((me?.accuracy ?? 0) * 100)}%`)}
             ${stat('TIME', clock(end.duration * 1000))}
             ${stat('DAMAGE TAKEN', String(me?.damageTaken ?? 0))}
+          </dl>
+          <div class="mr-xp">
+            <div class="mr-xp-head">${ok ? `XP EARNED <b>+${xp}</b>${me?.firstClear ? ' <span class="mr-bonus">FIRST CLEAR BONUS</span>' : ''}` : 'NO XP AWARDED · ATTEMPT RECORDED'}</div>
+            <div class="mr-level"><span>LEVEL <b>${level}</b></span><div class="xp-bar"><i style="width:${pct.toFixed(1)}%"></i></div><span class="dim">${total} / ${to} XP</span></div>
+            <div class="mr-src">${ICON.db}<span>PROGRESSION SAVED IN SQLITE</span></div>
           </div>
-        </div>
-        <div class="mr-xp">
-          ${ok ? `XP EARNED <b>+${xp}</b>${me?.firstClear ? ' <span class="mr-bonus">FIRST CLEAR BONUS</span>' : ''}` : 'NO XP AWARDED · ATTEMPT RECORDED'}
-          <div class="mr-level"><span>LEVEL <b>${level}</b></span><div class="xpbar"><i style="width:${pct.toFixed(1)}%"></i></div><span class="dim">${total} / ${to} XP</span></div>
         </div>
         ${unlock}${finale}
         <div class="res-actions">
-          ${next ? `<button type="button" class="btn primary big" id="mr-next" ${nextOpen ? '' : 'disabled'}>NEXT MISSION</button>` : ''}
-          <div class="row"><button type="button" class="btn" id="mr-retry">RETRY</button><button type="button" class="btn" id="mr-menu">MAIN MENU</button></div>
-          <div class="err" id="mr-err"></div>
+          ${next ? `<button type="button" class="btn primary big" id="mr-next" ${nextOpen ? '' : 'disabled'}>${ICON.next}<span>NEXT MISSION</span></button>` : ''}
+          <div class="row"><button type="button" class="btn" id="mr-retry">RETRY</button><button type="button" class="btn ghost" id="mr-menu">MAIN MENU</button></div>
+          <div class="err" id="mr-err" role="alert"></div>
         </div>
       </div>`;
     this.results.classList.remove('hidden');
