@@ -8,7 +8,9 @@ A real-time cooperative bodycam FPS that runs in your browser. Join a teammate, 
 
 ## ▶ Play online
 
-**[Play BREACHCAM now](https://pit-companies-twisted-scoop.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
+**[Play BREACHCAM now](https://tourist-formation-sentence-tested.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
+
+The game assigns a callsign and connects automatically when the page loads. Click **PLAY NOW** to join a match immediately, or use **CREATE ROOM** and share the room code with other players.
 
 This is a temporary Cloudflare quick-tunnel link and may change if the host restarts. You can always run the game locally using the instructions below.
 
