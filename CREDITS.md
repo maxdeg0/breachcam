@@ -3,6 +3,39 @@
 All third-party assets live under `public/assets/` and are fetched by `scripts/fetch-assets.mjs`.
 The game code itself (procedural geometry, shaders, audio synthesis) is original to this project.
 
+## Audio (`public/assets/audio/`)
+
+### Music, ambience and sound effects — original
+
+Every music, ambience and sound-effect file is an original work generated for this project by `scripts/make_audio.py`
+(NumPy / SciPy synthesis, encoded to MP3 with FFmpeg). No third-party samples, loops or recordings are used.
+
+| Files | Content |
+|---|---|
+| `music_menu.mp3`, `music_combat.mp3` | menu theme and gameplay theme (seamless loops) |
+| `amb_safehouse.mp3`, `amb_warehouse.mp3`, `amb_compound.mp3` | looping map ambiences |
+| `rifle_1.mp3` … `rifle_3.mp3`, `rifle_enemy.mp3` | gunshots |
+| `magout.mp3`, `magin.mp3`, `bolt.mp3` | reload stages |
+| `step_<wood\|concrete\|metal\|gravel>_1.mp3`, `…_2.mp3` | footsteps per surface |
+
+Interface ticks, hit / headshot / kill / damage / death feedback, dry-fire and empty-magazine sounds and the mission
+stingers are synthesized at run time in the browser (`src/audio/audio.ts`, Web Audio). The convolution reverb impulse
+responses are generated procedurally (`src/audio/reverb.ts`); no impulse-response recordings are used.
+
+### Radio voice — Microsoft Edge neural TTS (synthetic speech)
+
+`radio_*.mp3` are synthetic speech generated with Microsoft Edge's online text-to-speech service (voice
+`en-US-GuyNeural`, rate +8 %) through the open-source [edge-tts](https://github.com/rany2/edge-tts) client, then
+band-pass filtered and mixed with radio noise by `scripts/make_audio.py`. They are not recordings of a real person.
+The voice is Microsoft's; this project claims no separate licence for the generated audio — refer to Microsoft's
+service terms for the TTS service and to the edge-tts project for its own licence. Subtitle text: `src/audio/radio.json`.
+
+## Fonts
+
+No font files are bundled. The interface uses the system monospace stack declared in `src/styles.css`
+(`ui-monospace`, `SF Mono`, `Cascadia Mono`, `Menlo`, `Consolas`, `Liberation Mono`): whichever of those the player's
+device provides.
+
 ## Poly Haven — CC0 1.0 (public domain)
 
 License: <https://polyhaven.com/license> (CC0). 1k variants, downloaded from `https://api.polyhaven.com/files/<slug>`.

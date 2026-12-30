@@ -6,12 +6,16 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import nodePath from 'node:path'; // unshadowed alias: `path` is a local variable inside main()
 import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import { segmentBlocked } from '../shared/collision.js';
 import { ENEMY_STATE, F_FLASHLIGHT, F_SPRINT, PLAYER } from '../shared/constants.js';
-import { COMPOUND_V1 } from '../shared/map.js';
+import { LOOP_KEYS, SFX_FILES, STEP_SURFACES, radioFile, stepFile } from '../shared/audio/assets.js';
+import { RADIO_QUEUE_MAX, RadioQueue } from '../shared/audio/radioQueue.js';
+import { profileFor, surfaceAt, surfaceFromMat } from '../shared/audio/scenes.js';
+import { COMPOUND_V1, type MapDef } from '../shared/map.js';
 import { dirFromYawPitch, yawPitchTo, type Vec3 } from '../shared/math.js';
 import { ES, PS, type ClientMsg, type ServerMsg } from '../shared/protocol.js';
 
@@ -293,7 +297,91 @@ async function main(): Promise<void> {
     check('Ghost: 2 shots recorded', sb.shotsFired === 2, `shots ${sb.shotsFired}`);
 
     // ---------------------------------------------------------------- persistence
-    console.log('\n6. REST + SQLite persistence');
+    // ---------------------------------------------------------------- audio assets + logic
+    console.log('\n6. Audio assets, credits and pure audio logic');
+    const audioDir = nodePath.join(ROOT, 'public', 'assets', 'audio');
+    const audioFiles = fs.readdirSync(audioDir).filter((f) => f.endsWith('.mp3')).sort();
+    const radioLines = JSON.parse(fs.readFileSync(nodePath.join(audioDir, 'radio.json'), 'utf8')) as Record<string, string>;
+    const radioKeys = Object.keys(radioLines);
+    const expectedFiles = [
+      ...LOOP_KEYS,
+      ...SFX_FILES,
+      ...STEP_SURFACES.flatMap((s) => [stepFile(s, 1), stepFile(s, 2)]),
+      ...radioKeys.map(radioFile),
+    ]
+      .map((n) => `${n}.mp3`)
+      .sort();
+    check(
+      'audio manifest matches the shipped files',
+      JSON.stringify(audioFiles) === JSON.stringify(expectedFiles),
+      `${audioFiles.length} files, ${radioKeys.length} radio lines`,
+    );
+    check(
+      'src/audio/radio.json matches public/assets/audio/radio.json',
+      fs.readFileSync(nodePath.join(ROOT, 'src', 'audio', 'radio.json'), 'utf8') === fs.readFileSync(nodePath.join(audioDir, 'radio.json'), 'utf8'),
+    );
+    const creditsMd = fs.readFileSync(nodePath.join(ROOT, 'CREDITS.md'), 'utf8');
+    const creditsUi = fs.readFileSync(nodePath.join(ROOT, 'src', 'ui', 'credits.ts'), 'utf8');
+    check('CREDITS.md credits the audio generator, the TTS voice and the fonts', ['make_audio.py', 'en-US-GuyNeural', 'edge-tts', '## Fonts'].every((k) => creditsMd.includes(k)));
+    check('in-game credits credit the audio generator, the TTS voice and the fonts', ['make_audio.py', 'en-US-GuyNeural', 'edge-tts', 'Fonts'].every((k) => creditsUi.includes(k)));
+    const walk = (dir: string): string[] =>
+      fs.readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? walk(nodePath.join(dir, e.name)) : [nodePath.join(dir, e.name)]));
+    const fontFiles = [...walk(nodePath.join(ROOT, 'public')), ...walk(nodePath.join(ROOT, 'src'))].filter((f) => /\.(woff2?|ttf|otf|eot)$/i.test(f));
+    const css = fs.readFileSync(nodePath.join(ROOT, 'src', 'styles.css'), 'utf8');
+    check('no font files are bundled (system font stack only)', fontFiles.length === 0 && !css.includes('@font-face'), fontFiles.join(', '));
+
+    const q = new RadioQueue();
+    const r1 = q.request('start_safehouse');
+    const r2 = q.request('clear');
+    const r3 = q.request('clear');
+    const r4 = q.request('time');
+    check('radio: first line plays, later lines queue, duplicates drop', r1 === 'play' && r2 === 'queued' && r3 === 'dropped' && r4 === 'queued' && q.pending.length === 2, `${r1}/${r2}/${r3}/${r4}`);
+    check('radio: transmissions are handed out one at a time, in order', q.next()?.key === 'clear' && q.next()?.key === 'time' && q.next() === null);
+    q.clear();
+    q.request('locate_hostage');
+    check('radio: a normal line replaces ambient chatter', q.request('secured') === 'replaced' && q.current?.key === 'secured');
+    q.clear();
+    q.request('time');
+    q.request('clear');
+    check('radio: an urgent line replaces the current one and empties the queue', q.request('urgent') === 'replaced' && q.current?.key === 'urgent' && q.pending.length === 0);
+    q.clear();
+    for (const k of ['time', 'clear', 'contact', 'extract']) q.request(k);
+    check('radio: a full queue drops further normal lines', RADIO_QUEUE_MAX === 3 && q.request('secured') === 'dropped' && q.pending.length === 3);
+
+    const floors = (x: number, z: number): string => surfaceAt(COMPOUND_V1, x, 0, z, 'gravel');
+    check(
+      'footsteps: compound_v1 floors give tile→hard, boards→wood, warehouse→concrete',
+      floors(0, 8) === 'concrete' && floors(0, 0) === 'wood' && floors(0, -14) === 'concrete' && floors(-8.5, 5) === 'concrete',
+      `${floors(0, 8)}/${floors(0, 0)}/${floors(0, -14)}`,
+    );
+    const upper = {
+      ...COMPOUND_V1,
+      boxes: [
+        { min: [-5, -0.2, -5], max: [5, 0, 5], mat: 'concrete', collide: true },
+        { min: [-5, 2.8, -5], max: [5, 3, 5], mat: 'metal', collide: true },
+        { min: [0, 5.8, 0], max: [2, 6, 2], mat: 'wood', collide: true },
+      ],
+    } as MapDef;
+    check(
+      'footsteps: upper floors and catwalks use the surface at the feet, open ground uses the hint',
+      surfaceAt(upper, 0, 0, 0, 'gravel') === 'concrete' && surfaceAt(upper, 0, 3, 0, 'gravel') === 'metal' && surfaceAt(upper, 1, 6, 1, 'gravel') === 'wood' && surfaceAt(upper, 9, 0, 9, 'gravel') === 'gravel',
+    );
+    check('footsteps: material names map to surfaces', surfaceFromMat('tile') === 'concrete' && surfaceFromMat('boards') === 'wood' && surfaceFromMat('catwalk') === 'metal' && surfaceFromMat('dirt') === 'gravel');
+    check(
+      'scenes: menu, safehouse, warehouse and compound profiles',
+      profileFor('menu').music === 'music_menu' &&
+        profileFor('menu').reverb === 'none' &&
+        profileFor('safehouse').reverb === 'apartment' &&
+        profileFor('safehouse').ambience === 'amb_safehouse' &&
+        profileFor('warehouse').reverb === 'warehouse' &&
+        profileFor('compound').reverb === 'outdoor' &&
+        profileFor('compound').defaultSurface === 'gravel',
+    );
+    check('scenes: unknown map ids fall back by name', profileFor('harbor_yard').reverb === 'outdoor' && profileFor('depot_warehouse').reverb === 'warehouse' && profileFor('safehouse_2').ambience === 'amb_safehouse');
+    const v1 = profileFor('compound_v1');
+    check('scenes: compound_v1 uses the warehouse reverb only in the warehouse wing', v1.zones?.[0]?.test(0, -14) === true && v1.zones?.[0]?.test(0, 8) === false && v1.reverb === 'apartment');
+
+    console.log('\n7. REST + SQLite persistence');
     const matches = await getJson<{ matches: { id: number; status: string; winner_name: string; players: { username: string; kills: number; rescued_hostage: boolean }[] }[] }>('/api/matches?status=ended');
     const m0 = matches.body.matches.find((m) => m.id === msA.matchId);
     check('GET /api/matches shows the ended match with 2 players', !!m0 && m0.status === 'ended' && m0.players.length === 2 && m0.winner_name === endA.winnerName, `winner ${m0?.winner_name}`);

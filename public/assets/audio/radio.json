@@ -1,0 +1,18 @@
+{
+  "start_safehouse": "All units, breach the safehouse. Clear the ground floor and move upstairs. Watch your corners.",
+  "start_warehouse": "Team, enter the warehouse. Hostiles reported on the floor and on the catwalks. Stay in formation.",
+  "start_compound": "Night operation is a go. Enter the outer yard and secure the compound. Expect heavy resistance.",
+  "start_tdm": "Control to all operators. Team deathmatch is live. Push with your squad and hold your sectors.",
+  "start_coop": "Control to rescue team. There is a civilian inside. Reach the hostage and get them out alive.",
+  "clear": "Area clear. All hostiles neutralized. Move to the civilian.",
+  "locate_hostage": "The civilian should be nearby. Get to the hostage and release them.",
+  "secured": "Civilian is secure. Escort them to extraction. Stay close together.",
+  "extract": "You are at the extraction point. Hold position until the team gets out.",
+  "time": "Control here. Two minutes remaining. Finish the objective and get out.",
+  "urgent": "One minute left on the clock. Move now.",
+  "complete": "Excellent work, operators. Mission accomplished. Return to base.",
+  "failed": "Mission failed. Abort the operation and fall back.",
+  "contact": "Contact, contact! Hostiles in the area. Take cover and engage.",
+  "victory": "Round over. Your team has won the engagement. Good shooting.",
+  "defeat": "Round over. We lost this engagement. Regroup for another round."
+}

@@ -16,6 +16,28 @@
         <div class="pause-title">OPTICS STANDBY</div>
         <div class="pause-sub">CLICK TO RESUME FEED</div>
         <div class="pause-keys">WASD move · SHIFT sprint · C crouch · LMB fire · RMB aim · R reload · F light · E secure hostage</div>
+        <div class="pause-settings" id="pause-audio"></div>
+      </div>
+    </div>
+    <div id="settings" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="settings-title">
+      <div class="dlg-box">
+        <h2 class="dlg-title" id="settings-title">SETTINGS</h2>
+        <section>
+          <h3>AUDIO</h3>
+          <div id="settings-audio"></div>
+        </section>
+        <section>
+          <h3>CONTROLS</h3>
+          <p>WASD move · SHIFT sprint · C crouch · LMB fire · RMB aim · R reload · F light · E secure hostage · ESC release mouse</p>
+        </section>
+        <button type="button" class="btn" id="settings-close" data-close data-autofocus data-sound="back">CLOSE</button>
+      </div>
+    </div>
+    <div id="credits" class="overlay hidden" role="dialog" aria-modal="true" aria-labelledby="credits-title">
+      <div class="dlg-box">
+        <h2 class="dlg-title" id="credits-title">CREDITS</h2>
+        <div class="dlg-body" id="credits-body" tabindex="0"></div>
+        <button type="button" class="btn" id="credits-close" data-close data-autofocus data-sound="back">CLOSE</button>
       </div>
     </div>
     <script type="module" src="/src/main.ts"></script>

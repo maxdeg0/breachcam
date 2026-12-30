@@ -1,6 +1,5 @@
 // BREACHCAM client entry: wires lobby ↔ network ↔ game and owns the top-level UI flow.
 import './styles.css';
-import { isMapId } from '../shared/map';
 import type { ServerMsg } from '../shared/protocol';
 import { GameAudio } from './audio/audio';
 import { Input } from './core/input';
@@ -8,8 +7,13 @@ import { TouchControls } from './core/touch';
 import { Game } from './game/game';
 import { NetClient } from './net/net';
 import { fetchPlayer } from './ui/api';
+import { AudioSettings } from './ui/audioSettings';
+import { mountCredits } from './ui/credits';
+import { Dialog } from './ui/dialog';
 import { Hud } from './ui/hud';
 import { Lobby } from './ui/lobby';
+import { RadioSubtitle } from './ui/radioSubtitle';
+import { UiSounds } from './ui/uiSounds';
 
 const params = new URLSearchParams(location.search);
 const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
@@ -21,24 +25,31 @@ socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
 const net = new NetClient(socketUrl.toString());
 const input = new Input(canvas, params.get('nolock') === '1');
 const audio = new GameAudio();
+const audioSettings = new AudioSettings(audio);
+const radioSub = new RadioSubtitle();
+audio.onRadio = (ev) => radioSub.update(ev);
+new UiSounds(audio);
+const settingsDialog = new Dialog($('settings'));
+const creditsDialog = new Dialog($('credits'));
+mountCredits($('credits-body'));
+audioSettings.mount($('settings-audio'), 'set');
+audioSettings.mount($('pause-audio'), 'pause');
 const hud = new Hud($('hud'));
 const lobby = new Lobby($('lobby'), net);
+// lobby header controls exist only after the lobby has rendered
+audioSettings.bindMute($<HTMLButtonElement>('snd-mute'));
+$('snd-settings').addEventListener('click', () => settingsDialog.open($('snd-settings')));
+$('snd-credits').addEventListener('click', () => creditsDialog.open($('snd-credits')));
 const resultsEl = $('results');
 const pauseEl = $('pause');
-// starting map: ?map=<id>, else the last one picked in this session, else the first new map
-let startMap = 'safehouse';
-try {
-  const savedMap = sessionStorage.getItem('breachcam.map');
-  if (isMapId(savedMap)) startMap = savedMap;
-} catch { /* storage may be blocked */}
-const urlMap = isMapId(params.get('map')) ? (params.get('map') as string) : null;
-if (urlMap) startMap = urlMap;
-const game = new Game(canvas, net, input, audio, hud, startMap);
-lobby.map = startMap;
+const game = new Game(canvas, net, input, audio, hud);
 const touch = input.isTouch ? new TouchControls(input) : null;
 if (touch) {
   touch.enableDetection();
   touch.onStart = () => audio.resume();
+  touch.onMenu = () => {
+    if (game.mode === 'match') pauseEl.classList.toggle('hidden');
+  };
 }
 
 // Optional URL automation: ?callsign=NAME&room=CODE&autodeploy=1 jumps straight into a room.
@@ -47,8 +58,6 @@ const autoRoom = params.get('room')?.trim().toUpperCase() || null;
 let wantAuto = params.get('autodeploy') === '1';
 let autoJoinPending = autoRoom !== null;
 let autoCreatePending = false;
-// ?map=<id> picks the map for rooms this client opens (an existing room keeps its own map)
-lobby.onMapPreview = (id) => game.setMap(id);
 
 lobby.onGesture = () => audio.resume();
 lobby.onConnect = (name) => net.connect(name);
@@ -62,7 +71,6 @@ net.onError = (message) => {
 };
 net.on('lobby_left', () => {
   lobby.clearRoom();
-  game.setMap(lobby.map);
   game.roomCode = '-----';
   game.opCount = 1;
   touch?.setRunning(false);
@@ -73,8 +81,6 @@ net.on('lobby_left', () => {
   lobby.show(true);
   game.toLobby();
 });
-document.addEventListener('pointerdown', () => audio.resume());
-document.addEventListener('keydown', () => audio.resume());
 
 net.onStatus = (s) => {
   lobby.setStatus(s);
@@ -95,7 +101,7 @@ net.on('welcome', (m) => {
   lobby.setProfile(m.username, m.stats);
   void lobby.refreshBoard();
   if (autoJoinPending && autoRoom) net.send({ t: 'lobby_join', code: autoRoom });
-  else if (wantAuto) net.send({ t: 'lobby_quickjoin', ...(urlMap ? { map: urlMap } : {}) });
+  else if (wantAuto) net.send({ t: 'lobby_quickjoin' });
 });
 
 net.on('error', (m) => {
@@ -106,7 +112,7 @@ net.on('error', (m) => {
     // the requested room does not exist yet: create it with exactly that code
     autoJoinPending = false;
     autoCreatePending = true;
-    net.send({ t: 'lobby_create', code: autoRoom, ...(urlMap ? { map: urlMap } : {}) });
+    net.send({ t: 'lobby_create', code: autoRoom });
   }
 });
 
@@ -114,7 +120,6 @@ net.on('lobby_state', (m) => {
   autoJoinPending = false;
   autoCreatePending = false;
   lobby.update(m);
-  game.setMap(m.map); // the room's map is the room's backdrop (and the level the match will load)
   game.roomCode = m.code;
   game.opCount = m.players.length;
   if (m.status === 'lobby') {
@@ -177,13 +182,18 @@ async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>): Promise<v
       <div class="res-sub">${m.result === 'success' ? `HOSTAGE SECURED · MVP <b>${esc(m.winnerName.toUpperCase())}</b>` : 'HOSTAGES LOST · NO OPERATORS STANDING'} · MATCH ${m.matchId} · ${mm}:${ss}</div>
       <table><thead><tr><th>OPERATOR</th><th>KILLS</th><th>DEATHS</th><th>SHOTS</th><th>HITS</th><th>ACCURACY</th><th>RESCUE</th></tr></thead><tbody>${rows}</tbody></table>
       <div class="res-career" id="r-career">LOADING CAREER STATS…</div>
-      <button class="btn primary big" id="r-back">RETURN TO LOBBY</button>
+      <div class="res-actions">
+        <button class="btn primary big" id="r-back">RETURN TO LOBBY</button>
+        <div class="row"><button class="btn ghost" id="r-settings">SETTINGS</button><button class="btn ghost" id="r-credits">CREDITS</button></div>
+      </div>
     </div>`;
   resultsEl.classList.remove('hidden');
   $('r-back').addEventListener('click', () => {
     audio.resume();
     net.send({ t: 'lobby_return' });
   });
+  $('r-settings').addEventListener('click', () => settingsDialog.open($('r-settings')));
+  $('r-credits').addEventListener('click', () => creditsDialog.open($('r-credits')));
   const info = await fetchPlayer(net.username);
   const el = document.getElementById('r-career');
   if (el && info) {
@@ -193,7 +203,11 @@ async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>): Promise<v
 }
 
 input.onLockChange = (locked) => pauseEl.classList.toggle('hidden', input.isTouch || locked || game.mode !== 'match');
-pauseEl.addEventListener('click', () => input.lock());
+pauseEl.addEventListener('click', (e) => {
+  if ((e.target as HTMLElement).closest('.pause-settings')) return; // the sliders must not re-lock the pointer
+  if (input.isTouch) pauseEl.classList.add('hidden');
+  else input.lock();
+});
 canvas.addEventListener('click', () => {
   if (game.mode === 'match' || game.mode === 'countdown') input.lock();
 });
@@ -215,7 +229,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) net.ensureConnected();
 });
 
-if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby };
+if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby, audio, settingsDialog, creditsDialog };
 
 let last = performance.now();
 const loop = (now: number): void => {

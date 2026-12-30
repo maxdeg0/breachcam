@@ -14,6 +14,8 @@ export class TouchControls {
   private lastJoyTap = -1000;
   private joySprint = false;
   onStart: () => void = () => {};
+  /** MENU button (shows the pause overlay with the audio settings). */
+  onMenu: () => void = () => {};
 
   constructor(private readonly input: Input) {
     this.root.id = 'touch-controls';
@@ -29,6 +31,7 @@ export class TouchControls {
       '<button type="button" data-action="KeyR" id="touch-reload">RELOAD</button>',
       '<button type="button" data-action="fire" id="touch-fire">FIRE</button>',
       '</div>',
+      '<button type="button" id="touch-menu" aria-label="Menu">MENU</button>',
       '<div class="touch-hint">Landscape recommended · Left: move · Right: drag to look</div>'
     ].join('');
     this.overlay.type = 'button';
@@ -123,6 +126,11 @@ export class TouchControls {
       };
       for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture'] as const)
         b.addEventListener(ev, end);
+    });
+
+    this.root.querySelector('#touch-menu')!.addEventListener('click', (e) => {
+      e.stopPropagation();
+      this.onMenu();
     });
 
     this.root.addEventListener('contextmenu', (e) => e.preventDefault());

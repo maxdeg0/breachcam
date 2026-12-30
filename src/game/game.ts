@@ -1,8 +1,8 @@
 // The 3D game: scene, local operator (movement, camera rig, weapon), remote entities, frame loop.
 import * as THREE from 'three';
-import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, PLAYER, WEAPON } from '../../shared/constants';
-import { moveCharacter, raycastBoxes, type Body } from '../../shared/collision';
-import { COMPOUND_V1, MAPS, type MapDef } from '../../shared/map';
+import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, MATCH_TIME_LIMIT_MS, PLAYER, WEAPON } from '../../shared/constants';
+import { raycastBoxes, resolveCircle } from '../../shared/collision';
+import { COMPOUND_V1, type MapDef } from '../../shared/map';
 import { clamp, damp, dirFromYawPitch, lerp, mulberry32, wrapAngle, type Vec3 } from '../../shared/math';
 import type { ServerMsg } from '../../shared/protocol';
 import type { GameAudio } from '../audio/audio';
@@ -21,6 +21,8 @@ import type { Hud } from '../ui/hud';
 interface Actor {
   h: Humanoid;
   crouch: number;
+  /** Distance walked since the last footstep sound (remote operators). */
+  stride: number;
 }
 
 const FLASH_I = 240;
@@ -61,12 +63,7 @@ export class Game {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(78, 1, 0.05, 70);
-  map: MapDef;
-  private readonly mats: Record<string, THREE.Material>;
-  private readonly ambient = new THREE.AmbientLight(0x8a98a8, 0.012);
-  private readonly body: Body = { x: 0, y: 0, z: 0, vy: 0, grounded: true };
-  /** Smoothed floor height of the camera (stair treads are 0.2 m steps; the view glides over them). */
-  private groundY = 0;
+  readonly map: MapDef = COMPOUND_V1;
   mode: 'lobby' | 'countdown' | 'match' | 'results' = 'lobby';
   roomCode = '-----';
   opCount = 1;
@@ -82,7 +79,7 @@ export class Game {
   readonly remote = new RemoteWorld();
   private readonly view = new Viewmodel();
   private readonly post = new BodycamPass();
-  private level: Level;
+  private readonly level: Level;
   private readonly fx: Fx;
   private readonly rt: THREE.WebGLRenderTarget;
   private readonly spot: THREE.SpotLight;
@@ -130,8 +127,13 @@ export class Game {
   private wasReloading = false;
   private reloadStage = 0;
   private statusAcc = 0;
-  /** Debug/automation: stop sending state and ignore input, so a test can park the camera anywhere. */
-  debugFreeze = false;
+  // radio / match bookkeeping
+  private matchStartAt = 0;
+  private warned2 = false;
+  private warned1 = false;
+  private saidContact = false;
+  private saidClear = false;
+  private saidLocate = false;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -139,9 +141,7 @@ export class Game {
     private readonly input: Input,
     private readonly audio: GameAudio,
     private readonly hud: Hud,
-    initialMap = 'compound_v1',
   ) {
-    this.map = MAPS[initialMap] ?? COMPOUND_V1;
     const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }));
     r.setPixelRatio(Math.min(window.devicePixelRatio || 1, input.isTouch ? 1 : 1.5));
     r.shadowMap.enabled = true;
@@ -153,7 +153,7 @@ export class Game {
     this.scene.background = new THREE.Color(0x000000);
     this.scene.fog = new THREE.FogExp2(0x000000, 0.042);
     this.camera.rotation.order = 'YXZ';
-    this.scene.add(this.ambient);
+    this.scene.add(new THREE.AmbientLight(0x8a98a8, 0.012));
     for (let i = 0; i < 6; i++) {
       const l = new THREE.PointLight(0xffffff, 0, 12, 2);
       this.scene.add(l);
@@ -228,11 +228,10 @@ export class Game {
     this.scene.add(this.motes);
 
     const tex = makeTextures();
-    const mats = (this.mats = makeMaterials(tex));
-    this.level = buildLevel(this.map, mats, { isTouch: input.isTouch });
+    const mats = makeMaterials(tex);
+    this.level = buildLevel(this.map, mats);
     this.loadRealAssets(mats);
     this.scene.add(this.level.group);
-    this.applyTheme();
     this.fx = new Fx(this.scene);
 
     this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: true });
@@ -240,6 +239,7 @@ export class Game {
     window.addEventListener('resize', () => this.resize());
     this.resize();
     this.bindNet();
+    this.audio.setMap(this.map);
   }
 
   /**
@@ -263,18 +263,15 @@ export class Game {
         red.needsUpdate = true;
       }
       // the wall cladding shares the scanned corrugation, just darker
-      // the scan is green paint: wall cladding and truck bodies get neutral, darker re-tints of it
+      const clad = mats.cladding as THREE.MeshStandardMaterial | undefined;
       const corr = mats.corrugated as THREE.MeshStandardMaterial | undefined;
-      for (const [key, r, g, b] of [['cladding', 0.3, 0.31, 0.33], ['cargo', 0.5, 0.5, 0.47]] as const) {
-        const m = mats[key] as THREE.MeshStandardMaterial | undefined;
-        if (!m || !corr || !sets.corrugated) continue;
-        m.map = tintedAlbedo(sets.corrugated.map, r, g, b);
-        m.normalMap = corr.normalMap;
-        m.roughnessMap = corr.roughnessMap;
-        m.metalnessMap = corr.metalnessMap;
-        m.aoMap = corr.aoMap;
-        m.color.setScalar(1);
-        m.needsUpdate = true;
+      if (clad && corr && sets.corrugated) {
+        clad.map = corr.map;
+        clad.normalMap = corr.normalMap;
+        clad.roughnessMap = corr.roughnessMap;
+        clad.metalnessMap = corr.metalnessMap;
+        clad.aoMap = corr.aoMap;
+        clad.needsUpdate = true;
       }
     });
     void loadHDRI('hdri/abandoned_tiled_room_1k.hdr').then((tex) => {
@@ -284,56 +281,10 @@ export class Game {
       tex.dispose();
       pmrem.dispose();
       this.scene.environment = env;
-      this.scene.environmentIntensity = this.map.theme.env; // enough for speculars on metal and wet tile, corners stay dark
+      this.scene.environmentIntensity = 0.3; // enough for speculars on metal and wet tile, corners stay dark
       this.view.scene.environment = env;
       this.view.scene.environmentIntensity = 0.9;
     });
-  }
-
-  private applyTheme(): void {
-    const t = this.map.theme;
-    this.scene.fog = new THREE.FogExp2(t.fogColor, t.fog);
-    this.scene.background = new THREE.Color(t.fogColor);
-    this.ambient.color.set(t.ambientColor);
-    this.ambient.intensity = t.ambient;
-    this.scene.environmentIntensity = t.env;
-    this.camera.far = t.far;
-    this.camera.updateProjectionMatrix();
-  }
-
-  /**
-   * Switch the level: the old one is torn down (geometries, textures, sky, shadow map) and the new map
-   * is built from its MapDef. Returns false when the id is unknown or already loaded.
-   */
-  setMap(id: string): boolean {
-    const def = MAPS[id];
-    if (!def || def === this.map) return false;
-    this.map = def;
-    this.level.dispose();
-    this.level = buildLevel(def, this.mats, { isTouch: this.input.isTouch });
-    this.scene.add(this.level.group);
-    this.applyTheme();
-    this.fx.clear();
-    const sp = def.spawns[0]!;
-    this.pos.set(sp.pos[0], sp.pos[1], sp.pos[2]);
-    this.groundY = sp.pos[1];
-    this.yaw = sp.yaw;
-    this.pitch = 0;
-    return true;
-  }
-
-  /** Put the local operator on a spot (spawn, respawn, server correction). */
-  private place(p: Vec3, yaw?: number): void {
-    this.pos.set(p[0], p[1], p[2]);
-    this.groundY = p[1];
-    this.body.x = p[0];
-    this.body.y = p[1];
-    this.body.z = p[2];
-    this.body.vy = 0;
-    this.body.grounded = true;
-    this.vel.set(0, 0, 0);
-    if (yaw !== undefined) this.yaw = yaw;
-    this.pitch = 0;
   }
 
   // ------------------------------------------------------------------ net
@@ -358,7 +309,7 @@ export class Game {
       if (m.target !== net.pid || m.amount <= 0) return; // a 0-damage hit (e.g. ENEMY_DAMAGE_SCALE=0) is not a hit
       this.hurt = 1;
       this.shake = Math.min(1, this.shake + 0.6);
-      this.audio.click('hurt');
+      this.audio.damage();
       if (m.dir) {
         const ang = Math.atan2(-m.dir[0], -m.dir[2]) - this.yaw; // attacker bearing relative to view
         this.hud.damageFrom(wrapAngle(ang));
@@ -369,7 +320,7 @@ export class Game {
       const killer = m.victimKind === 'player' ? 'HOSTILE' : esc((this.names.get(m.killer) ?? 'OPERATOR').toUpperCase());
       const victim = m.victimKind === 'player' ? esc((this.names.get(m.victim) ?? 'OPERATOR').toUpperCase()) : `HOSTILE-${String(m.victim).padStart(2, '0')}`;
       this.hud.feed(`<b>${killer}</b> ▸ ${victim}${m.headshot ? ' ◎' : ''}`);
-      if (m.victimKind === 'enemy' && m.killer === net.pid) this.audio.click('kill');
+      if (m.victimKind === 'enemy' && m.killer === net.pid) this.audio.hit(true, m.headshot);
     });
     net.on('player_event', (m) => {
       if (m.id !== net.pid) return;
@@ -377,9 +328,13 @@ export class Game {
         this.dead = true;
         this.respawnAt = Date.now() + PLAYER.respawnMs;
         this.view.cancelReload();
+        this.audio.death();
       } else if (m.ev === 'respawn' && m.pos) {
         this.dead = false;
-        this.place(m.pos);
+        this.pos.set(m.pos[0], 0, m.pos[2]);
+        this.yaw = 0;
+        this.pitch = 0;
+        this.vel.set(0, 0, 0);
         this.hurt = 0;
       }
     });
@@ -388,15 +343,11 @@ export class Game {
       else if (m.state === 'rescued') {
         this.hud.setObjective('HOSTAGE SECURED', 'done');
         this.audio.click('secure');
+        this.audio.radio('secured');
       } else this.hud.setObjective('LOCATE & SECURE HOSTAGE');
     });
     net.on('correct', (m) => {
-      // keep the vertical velocity so a correction mid-fall does not snap the operator to the floor
-      const vy = this.body.vy;
-      const grounded = this.body.grounded;
-      this.place(m.p);
-      this.body.vy = vy;
-      this.body.grounded = grounded;
+      this.pos.set(m.p[0], 0, m.p[2]);
     });
   }
 
@@ -412,7 +363,7 @@ export class Game {
     if (mine) {
       if (m.hit.k === 'enemy') {
         this.hud.hitmarker(m.kill);
-        this.audio.click('hit');
+        if (!m.kill) this.audio.hit(false);
       }
       return;
     }
@@ -439,43 +390,54 @@ export class Game {
   /** Show the spawn view while the room counts down. */
   setCountdown(n: number): void {
     this.mode = 'countdown';
+    this.audio.stopRadio();
+    this.audio.setScene(this.map.name);
     this.clearEntities();
     this.view.root.visible = false;
     const sp = this.map.spawns[0]!;
-    this.place([sp.pos[0], sp.pos[1], sp.pos[2]], sp.yaw);
+    this.pos.set(sp.pos[0], 0, sp.pos[2]);
+    this.yaw = sp.yaw;
+    this.pitch = 0;
     this.hud.countdown(n);
   }
 
   private startMatch(m: Extract<ServerMsg, { t: 'match_start' }>): void {
-    this.setMap(m.map); // the server decides the map: every client builds the same level
     this.clearEntities();
     this.remote.clear();
     this.names.clear();
     for (const p of m.players) {
       this.names.set(p.id, p.username);
       if (p.id === this.net.pid) {
-        this.place(p.pos, p.yaw);
+        this.pos.set(p.pos[0], 0, p.pos[2]);
+        this.yaw = p.yaw;
+        this.pitch = 0;
         continue;
       }
       const h = buildHumanoid('operator', p.username);
-      h.root.position.set(p.pos[0], p.pos[1], p.pos[2]);
+      h.root.position.set(p.pos[0], 0, p.pos[2]);
       h.root.rotation.y = p.yaw;
       this.scene.add(h.root);
-      this.ops.set(p.id, { h, crouch: 0 });
+      this.ops.set(p.id, { h, crouch: 0, stride: 0 });
     }
     for (const e of m.enemies) {
       const h = buildHumanoid('hostile');
-      h.root.position.set(e.pos[0], e.pos[1], e.pos[2]);
+      h.root.position.set(e.pos[0], 0, e.pos[2]);
       h.root.rotation.y = e.yaw;
       this.scene.add(h.root);
-      this.enemies.set(e.id, { h, crouch: 0 });
+      this.enemies.set(e.id, { h, crouch: 0, stride: 0 });
     }
     const hs = buildHumanoid('hostage');
-    hs.root.position.set(m.hostage.pos[0], m.hostage.pos[1], m.hostage.pos[2]);
+    hs.root.position.set(m.hostage.pos[0], 0, m.hostage.pos[2]);
     hs.root.rotation.y = m.hostage.yaw;
     this.scene.add(hs.root);
     this.hostage = hs;
 
+    this.matchStartAt = m.serverTime;
+    this.warned2 = this.warned1 = this.saidContact = this.saidClear = this.saidLocate = false;
+    this.audio.setScene(this.map.name);
+    this.audio.missionStart({ mapId: this.map.name });
+
+    this.vel.set(0, 0, 0);
     this.crouch = false;
     this.dead = false;
     this.hp = PLAYER.maxHp;
@@ -496,10 +458,14 @@ export class Game {
     this.mode = 'results';
     this.hud.setObjective(result === 'success' ? 'HOSTAGE SECURED' : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
     this.hud.prompt(null);
+    this.audio.stinger(result);
+    this.audio.radio(result === 'success' ? 'complete' : 'failed');
+    this.audio.setScene('menu');
   }
 
   toLobby(): void {
     this.mode = 'lobby';
+    this.audio.setScene('menu');
     this.clearEntities();
     this.view.root.visible = false;
     this.hud.countdown(null);
@@ -524,12 +490,13 @@ export class Game {
     const yaw = this.yaw + this.recoilYaw + this.viewNx + (Math.random() - 0.5) * 2 * spread;
     const pitch = this.pitch + this.recoilPitch + this.viewNy + (Math.random() - 0.5) * 2 * spread;
     const d = dirFromYawPitch(yaw, pitch);
-    const o: Vec3 = [this.pos.x, this.groundY + this.eyeY, this.pos.z];
+    const o: Vec3 = [this.pos.x, this.eyeY, this.pos.z];
     this.net.send({ t: 'fire', id: ++this.fireId, o, d });
     this.ammo = Math.max(0, this.ammo - 1);
     this.view.kick();
     this.view.muzzleFlash();
     this.audio.shot(true);
+    if (this.ammo === 0) this.audio.emptyMag();
     const fwd = tmpA.set(d[0], d[1], d[2]);
     const right = tmpB.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
     // world-space flash + smoke at the real muzzle: the viewmodel lives in camera space, so lift its muzzle anchor into the world
@@ -539,7 +506,6 @@ export class Game {
     this.fx.shell(
       tmpC.copy(this.camera.position).addScaledVector(fwd, 0.35).addScaledVector(right, 0.14).setY(this.eyeY - 0.1),
       new THREE.Vector3().copy(right).multiplyScalar(2 + Math.random()).addScaledVector(fwd, Math.random() * 0.6).setY(1.4 + Math.random()),
-      this.pos.y,
     );
     this.recoilPitch += 0.011 * (1 - 0.35 * this.adsT);
     this.recoilYaw += (Math.random() - 0.5) * 0.007;
@@ -577,9 +543,7 @@ export class Game {
     // move
     const reloading = me.reload > 0;
     const wantAds = inp.mouseDown(2) && !reloading && !this.dead;
-    if (this.debugFreeze) {
-      this.speed = 0;
-    } else if (!this.dead) {
+    if (!this.dead) {
       if (inp.hit('KeyC') || inp.hit('ControlLeft')) this.crouch = !this.crouch;
       const f = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0);
       const s = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0);
@@ -596,26 +560,24 @@ export class Game {
       const k = damp(moving ? 24 : 28, dt);
       this.vel.x += (wx * speed - this.vel.x) * k;
       this.vel.z += (wz * speed - this.vel.z) * k;
-      // walls, floors, stairs: one shared character controller (the server validates with the same code)
-      const b = this.body;
-      b.x = this.pos.x;
-      b.y = this.pos.y;
-      b.z = this.pos.z;
-      moveCharacter(b, this.vel.x * dt, this.vel.z * dt, dt, PLAYER.radius, PLAYER.height, map.colliders, map.bounds);
-      const moved = Math.hypot(b.x - this.pos.x, b.z - this.pos.z);
-      this.pos.set(b.x, b.y, b.z);
+      const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.z * dt };
+      resolveCircle(p, PLAYER.radius, 0.1, 1.7, map.colliders);
+      p.x = clamp(p.x, map.bounds.minX, map.bounds.maxX);
+      p.z = clamp(p.z, map.bounds.minZ, map.bounds.maxZ);
+      const moved = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
+      this.pos.x = p.x;
+      this.pos.z = p.z;
       this.speed = moved / dt;
       this.moveAmt += (Math.min(1, this.speed / PLAYER.walk) - this.moveAmt) * damp(14, dt);
       const strideLen = this.sprint ? 1.55 : this.crouch ? 0.65 : 1.15;
       const prev = this.stride;
       this.stride += (moved / strideLen) * Math.PI;
-      if (Math.floor(this.stride / Math.PI) !== Math.floor(prev / Math.PI)) this.audio.step(this.sprint);
+      if (Math.floor(this.stride / Math.PI) !== Math.floor(prev / Math.PI)) this.audio.step(this.sprint, undefined, undefined, this.crouch);
     } else {
       this.vel.set(0, 0, 0);
       this.speed = 0;
       this.moveAmt += (0 - this.moveAmt) * damp(14, dt);
     }
-    this.groundY += (this.pos.y - this.groundY) * damp(this.body.grounded ? 16 : 60, dt);
 
     // weapon
     if (inp.hit('KeyF') && !this.dead) {
@@ -632,7 +594,7 @@ export class Game {
           this.fireCd = 60 / WEAPON.rpm;
         }
       } else if (inp.mouseHit(0)) {
-        this.audio.click('dry');
+        this.audio.dryFire();
         this.net.send({ t: 'reload' });
       }
     }
@@ -640,13 +602,13 @@ export class Game {
       if (!this.wasReloading) this.reloadStage = 0;
       const t = 1 - me.reload / (WEAPON.reloadMs / 1000);
       if (this.reloadStage === 0 && t > 0.18) {
-        this.audio.click('magout');
+        this.audio.reload('magout');
         this.reloadStage = 1;
       } else if (this.reloadStage === 1 && t > 0.58) {
-        this.audio.click('magin');
+        this.audio.reload('magin');
         this.reloadStage = 2;
       } else if (this.reloadStage === 2 && t > 0.8) {
-        this.audio.click('bolt');
+        this.audio.reload('bolt');
         this.reloadStage = 3;
       }
       if (!this.view.reloading) this.view.startReload();
@@ -679,7 +641,7 @@ export class Game {
     const rz = -Math.sin(this.yaw);
     const side = this.vel.x * rx + this.vel.z * rz;
     const cam = this.camera;
-    cam.position.set(this.pos.x + rx * bobX, this.groundY + this.eyeY + bobY + breathe, this.pos.z + rz * bobX);
+    cam.position.set(this.pos.x + rx * bobX, this.eyeY + bobY + breathe, this.pos.z + rz * bobX);
     cam.rotation.set(
       clamp(this.pitch + this.recoilPitch + ny - Math.cos(this.stride * 2) * 0.0035 * bobK, -1.5, 1.5),
       this.yaw + this.recoilYaw + nx,
@@ -733,19 +695,20 @@ export class Game {
     // the viewmodel scene is camera-local: its camera stays at the origin, so the rifle pose IS the offset
 
     // sensor exposure: blown out when the beam hits something close, recovers slowly
-    const targetExp = (this.flashlightOn ? 1.15 : 0.8) * (1 - (this.flashlightOn ? 0.78 : 0.3) * close) * map.theme.exposure;
+    const targetExp = (this.flashlightOn ? 1.15 : 0.8) * (1 - (this.flashlightOn ? 0.78 : 0.3) * close);
     // auto-exposure lags like a real sensor: sweeping onto something bright leaves the picture briefly
     // over-exposed, then it settles in ~0.4 s; opening up again (towards darkness) is quicker
     this.exposure += (targetExp * (1 - 0.22 * this.aeKick) - this.exposure) * damp(targetExp < this.exposure ? 2.6 : 6.5, dt);
     this.aeKick = Math.max(0, this.aeKick - dt / 0.45);
-    this.audio.setListener(this.pos.x, this.pos.z, this.yaw);
+    this.audio.setListener(this.pos.x, this.pos.z, this.yaw, this.pos.y);
+    this.updateRadio();
 
     // network state at 20 Hz
     this.stateAcc += dt;
-    if (!this.debugFreeze && this.stateAcc >= 1 / 20) {
+    if (this.stateAcc >= 1 / 20) {
       this.stateAcc = 0;
       const flags = (this.crouch ? F_CROUCH : 0) | (this.sprint ? F_SPRINT : 0) | (this.adsT > 0.5 ? F_ADS : 0) | (this.flashlightOn ? F_FLASHLIGHT : 0) | (reloading ? F_RELOADING : 0);
-      this.net.send({ t: 'state', n: ++this.stateSeq, p: [this.pos.x, this.pos.y, this.pos.z], yaw: this.yaw, pitch: this.pitch, f: flags });
+      this.net.send({ t: 'state', n: ++this.stateSeq, p: [this.pos.x, 0, this.pos.z], yaw: this.yaw, pitch: this.pitch, f: flags });
     }
 
     this.updateRemotes(dt);
@@ -753,7 +716,11 @@ export class Game {
     // HUD
     const h = this.remote.hostage;
     const dh = Math.hypot(this.pos.x - map.hostage.pos[0], this.pos.z - map.hostage.pos[2]);
-    if (h.state === 0 && dh < HOSTAGE.range && Math.abs(this.pos.y - map.hostage.pos[1]) < 1.2 && !this.dead) {
+    if (!this.saidLocate && h.state === 0 && dh < 10) {
+      this.saidLocate = true;
+      this.audio.radio('locate_hostage');
+    }
+    if (h.state === 0 && dh < HOSTAGE.range && !this.dead) {
       this.hud.prompt('<kbd>E</kbd>SECURE HOSTAGE');
       if (inp.hit('KeyE')) this.net.send({ t: 'interact' });
     } else if (h.state === 1 && h.by === this.net.pid) this.hud.prompt('SECURING HOSTAGE', h.progress);
@@ -767,6 +734,19 @@ export class Game {
     if (this.statusAcc > 0.5) {
       this.statusAcc = 0;
       this.hud.setStatus(`ROOM ${this.roomCode} · ${this.opCount} OP · PING ${Math.round(this.net.rtt)} ms · ${this.remote.snapsPerSec} SNAP/s`);
+    }
+  }
+
+  /** Time-warning radio lines driven by the match clock. */
+  private updateRadio(): void {
+    const left = MATCH_TIME_LIMIT_MS - (Date.now() + this.net.serverOffset - this.matchStartAt);
+    if (!this.warned2 && left <= 120000) {
+      this.warned2 = true;
+      if (left > 60000) this.audio.radio('time');
+    }
+    if (!this.warned1 && left <= 60000) {
+      this.warned1 = true;
+      this.audio.radio('urgent');
     }
   }
 
@@ -795,7 +775,18 @@ export class Game {
       op.h.setFlashlight((S.a & F_FLASHLIGHT) !== 0 && !dead);
       if (dead) op.h.setDead();
       op.h.update(dt, sp, true, S.pitch);
+      // remote footsteps: one per stride, at reduced volume
+      if (!dead && sp > 0.6 && sp < 12) {
+        const sprinting = (S.a & F_SPRINT) !== 0;
+        op.stride += sp * dt;
+        if (op.stride >= (sprinting ? 1.55 : 1.15)) {
+          op.stride = 0;
+          this.audio.step(sprinting, S.x, S.z, (S.a & F_CROUCH) !== 0, S.y);
+        }
+      }
     }
+    let hostile = false;
+    let alive = 0;
     for (const [id, track] of this.remote.enemies) {
       const e = this.enemies.get(id);
       if (!e) continue;
@@ -803,7 +794,20 @@ export class Game {
       if (sp < 0) continue;
       const state = S.a;
       if (state === ENEMY_STATE.DEAD) e.h.setDead();
+      else {
+        alive++;
+        if (state >= ENEMY_STATE.ALERT) hostile = true;
+      }
       e.h.update(dt, sp, state === ENEMY_STATE.ATTACK);
+    }
+    // radio: first contact, and the area being clear
+    if (hostile && !this.saidContact) {
+      this.saidContact = true;
+      this.audio.radio('contact');
+    }
+    if (!this.saidClear && this.remote.enemies.size > 0 && alive === 0) {
+      this.saidClear = true;
+      this.audio.radio('clear');
     }
     this.hostage?.setRescued(this.remote.hostage.state === 2);
   }
@@ -842,7 +846,7 @@ export class Game {
       const o = i * 4;
       const x = cam.x + ((((base[o]! + time * 0.03 - cam.x) % 6) + 9) % 6) - 3; // wrap a 6 m box around the camera
       const z = cam.z + ((((base[o + 2]! + time * 0.02 - cam.z) % 6) + 9) % 6) - 3;
-      const y = this.pos.y + base[o + 1]! + Math.sin(time * 0.4 + i) * 0.05;
+      const y = base[o + 1]! + Math.sin(time * 0.4 + i) * 0.05;
       pos[i * 3] = x;
       pos[i * 3 + 1] = y;
       pos[i * 3 + 2] = z;
@@ -865,13 +869,10 @@ export class Game {
   private updateIdle(time: number): void {
     const cam = this.camera;
     if (this.mode === 'lobby') {
-      // slow drift in front of the map's first spawn, so the lobby backdrop shows the selected level
-      const sp = this.map.spawns[0]!;
-      const k = this.map.name === 'compound_v1' ? 0.5 : 0.8;
-      cam.position.set(sp.pos[0] + Math.sin(time * 0.07) * k, sp.pos[1] + 1.58 + Math.sin(time * 1.3) * 0.006, sp.pos[2] + k * 0.6);
-      cam.rotation.set(Math.sin(time * 0.17) * 0.03, sp.yaw + Math.sin(time * 0.11) * 0.2 + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
+      cam.position.set(Math.sin(time * 0.07) * 0.5, 1.58 + Math.sin(time * 1.3) * 0.006, 13.1);
+      cam.rotation.set(Math.sin(time * 0.17) * 0.03, Math.sin(time * 0.11) * 0.2 + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
     } else if (this.mode === 'countdown') {
-      cam.position.set(this.pos.x, this.pos.y + PLAYER.eye + Math.sin(time * 1.3) * 0.006, this.pos.z);
+      cam.position.set(this.pos.x, PLAYER.eye + Math.sin(time * 1.3) * 0.006, this.pos.z);
       cam.rotation.set(0, this.yaw + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
     }
     cam.fov = 78;
@@ -886,7 +887,7 @@ export class Game {
     this.spot.target.position.copy(this.spot.position).addScaledVector(this.beamDir, 10);
     this.updateBeamFx(time);
     this.hurt = Math.max(0, this.hurt - 0.02);
-    this.exposure += (1.1 * this.map.theme.exposure - this.exposure) * 0.02;
+    this.exposure += (1.1 - this.exposure) * 0.02;
   }
 
   // ------------------------------------------------------------------ frame
