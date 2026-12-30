@@ -1,0 +1,856 @@
+// The 3D game: scene, local operator (movement, camera rig, weapon), remote entities, frame loop.
+import * as THREE from 'three';
+import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRINT, HOSTAGE, PLAYER, WEAPON } from '../../shared/constants';
+import { raycastBoxes, resolveCircle } from '../../shared/collision';
+import { COMPOUND_V1, type MapDef } from '../../shared/map';
+import { clamp, damp, dirFromYawPitch, lerp, mulberry32, wrapAngle, type Vec3 } from '../../shared/math';
+import type { ServerMsg } from '../../shared/protocol';
+import type { GameAudio } from '../audio/audio';
+import type { Input } from '../core/input';
+import { RemoteWorld, type NetClient, type Sample } from '../net/net';
+import { beamGeometry, beamMaterial } from '../render/beam';
+import { Fx } from '../render/fx';
+import { buildHumanoid, type Humanoid } from '../render/humanoid';
+import { buildLevel, makeMaterials, type Level } from '../render/level';
+import { BodycamPass } from '../render/post';
+import { Viewmodel } from '../render/rifle';
+import { loadHDRI } from '../render/assets';
+import { applyRealSet, loadRealTextures, makeTextures, radialTexture, tintedAlbedo, type TexId } from '../render/textures';
+import type { Hud } from '../ui/hud';
+
+interface Actor {
+  h: Humanoid;
+  crouch: number;
+}
+
+const FLASH_I = 240;
+const MOTES = 180;
+/** Albedo gain per surface for the real texture sets (1 = as scanned). */
+const GAIN: Partial<Record<TexId, number>> = { tile: 1.8, wood: 2.4, crate: 2.4, boards: 2.6 };
+/** Distances (m) of the haze billboards along the beam. */
+const HAZE_D = [1, 1.8, 2.8, 4, 5.5, 7.5, 10];
+const SENS = 0.0022;
+const tmpA = new THREE.Vector3();
+const tmpB = new THREE.Vector3();
+const tmpC = new THREE.Vector3();
+const S: Sample = { ts: 0, x: 0, y: 0, z: 0, yaw: 0, pitch: 0, a: 0, b: 0 };
+
+function cookieTexture(): THREE.CanvasTexture {
+  // weapon-light beam profile: a crisp central hotspot, then a wide, dim spill with one faint reflector ring
+  const c = document.createElement('canvas');
+  c.width = c.height = 256;
+  const ctx = c.getContext('2d')!;
+  const g = ctx.createRadialGradient(128, 128, 0, 128, 128, 128);
+  g.addColorStop(0, '#ffffff');
+  g.addColorStop(0.1, '#ffffff');
+  g.addColorStop(0.16, '#d6d6d6');
+  g.addColorStop(0.2, '#727272');
+  g.addColorStop(0.3, '#5c5c5c');
+  g.addColorStop(0.36, '#6c6c6c');
+  g.addColorStop(0.42, '#4a4a4a');
+  g.addColorStop(0.75, '#1c1c1c');
+  g.addColorStop(1, '#000000');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 256, 256);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  return t;
+}
+
+export class Game {
+  readonly renderer: THREE.WebGLRenderer;
+  readonly scene = new THREE.Scene();
+  readonly camera = new THREE.PerspectiveCamera(78, 1, 0.05, 70);
+  readonly map: MapDef = COMPOUND_V1;
+  mode: 'lobby' | 'countdown' | 'match' | 'results' = 'lobby';
+  roomCode = '-----';
+  opCount = 1;
+  // local operator
+  readonly pos = new THREE.Vector3(0, 0, 12.6);
+  yaw = 0;
+  pitch = 0;
+  hp = 100;
+  dead = false;
+  ammo: number = WEAPON.mag;
+  reserve: number = WEAPON.reserve;
+  flashlightOn = true;
+  readonly remote = new RemoteWorld();
+  private readonly view = new Viewmodel();
+  private readonly post = new BodycamPass();
+  private readonly level: Level;
+  private readonly fx: Fx;
+  private readonly rt: THREE.WebGLRenderTarget;
+  private readonly spot: THREE.SpotLight;
+  private readonly shaft: THREE.Mesh;
+  private readonly core: THREE.Mesh;
+  private readonly haze: THREE.Sprite[] = [];
+  private readonly motes: THREE.Points;
+  private readonly motePos: Float32Array;
+  private readonly moteCol: Float32Array;
+  private readonly moteBase: Float32Array;
+  private readonly pool: THREE.PointLight[] = [];
+  private readonly ops = new Map<number, Actor>();
+  private readonly enemies = new Map<number, Actor>();
+  private hostage: Humanoid | null = null;
+  private readonly names = new Map<number, string>();
+  private readonly vel = new THREE.Vector3();
+  private readonly beamDir = new THREE.Vector3(0, 0, -1);
+  private crouch = false;
+  private sprint = false;
+  private adsT = 0;
+  private eyeY: number = PLAYER.eye;
+  private stride = 0;
+  private moveAmt = 0;
+  private speed = 0;
+  private recoilPitch = 0;
+  private recoilYaw = 0;
+  private shake = 0;
+  private hurt = 0;
+  private exposure = 1;
+  private aeKick = 0;
+  private exert = 0;
+  private prevYaw = 0;
+  private prevPitch = 0;
+  private prevLookTime = 0;
+  private viewNx = 0;
+  private viewNy = 0;
+  private readonly turnVel = new THREE.Vector2();
+  private flashI = 1;
+  private fireCd = 0;
+  private fireId = 0;
+  private stateAcc = 0;
+  private stateSeq = 0;
+  private respawnAt = 0;
+  private wasReloading = false;
+  private reloadStage = 0;
+  private statusAcc = 0;
+
+  constructor(
+    canvas: HTMLCanvasElement,
+    private readonly net: NetClient,
+    private readonly input: Input,
+    private readonly audio: GameAudio,
+    private readonly hud: Hud,
+  ) {
+    const r = (this.renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: 'high-performance' }));
+    r.setPixelRatio(Math.min(window.devicePixelRatio || 1, input.isTouch ? 1 : 1.5));
+    r.shadowMap.enabled = true;
+    r.shadowMap.type = THREE.PCFShadowMap;
+    r.toneMapping = THREE.ACESFilmicToneMapping; // applied by the bodycam pass (it renders to the screen)
+    r.autoClear = false;
+    r.setClearColor(0x000000, 1);
+
+    this.scene.background = new THREE.Color(0x000000);
+    this.scene.fog = new THREE.FogExp2(0x000000, 0.042);
+    this.camera.rotation.order = 'YXZ';
+    this.scene.add(new THREE.AmbientLight(0x8a98a8, 0.012));
+    for (let i = 0; i < 6; i++) {
+      const l = new THREE.PointLight(0xffffff, 0, 12, 2);
+      this.scene.add(l);
+      this.pool.push(l);
+    }
+
+    // operator's weapon light: the one shadow-casting light in the scene
+    const spot = (this.spot = new THREE.SpotLight(0xedf3ef, FLASH_I, 42, 0.56, 0.35, 1.4)); // neutral-cool white, not warm
+    spot.castShadow = true;
+    spot.shadow.mapSize.set(1024, 1024);
+    spot.shadow.camera.near = 0.2;
+    spot.shadow.camera.far = 42;
+    spot.shadow.bias = -0.0005;
+    spot.shadow.normalBias = 0.02;
+    spot.map = cookieTexture();
+    this.scene.add(spot, spot.target);
+
+    // volumetric haze: a faint light shaft ahead of the muzzle, plus dust motes that only show inside the beam
+    this.shaft = new THREE.Mesh(beamGeometry(10, 0.2, 32), beamMaterial(10, 0xbcd0ff, 0.11)); // wide spill haze
+    this.shaft.frustumCulled = false;
+    this.shaft.renderOrder = 5;
+    this.scene.add(this.shaft);
+    this.core = new THREE.Mesh(beamGeometry(6, 0.075, 24), beamMaterial(6, 0xd4e2ff, 0.2)); // tighter, brighter hotspot shaft
+    this.core.frustumCulled = false;
+    this.core.renderOrder = 6;
+    this.scene.add(this.core);
+    // camera-facing haze along the beam: seen from behind the light (first person) the cone mesh is edge-on,
+    // so a few soft billboards are what actually make the shaft visible down a dark corridor
+    const hazeTex = radialTexture(64, [
+      [0, 'rgba(255,255,255,0.9)'],
+      [0.35, 'rgba(255,255,255,0.35)'],
+      [1, 'rgba(255,255,255,0)'],
+    ]);
+    for (let i = 0; i < HAZE_D.length; i++) {
+      const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: hazeTex, color: 0xc8d8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false, fog: false }));
+      sp.visible = false;
+      sp.renderOrder = 4;
+      this.scene.add(sp);
+      this.haze.push(sp);
+    }
+    this.motePos = new Float32Array(MOTES * 3);
+    this.moteCol = new Float32Array(MOTES * 3);
+    this.moteBase = new Float32Array(MOTES * 4);
+    const rnd = mulberry32(99);
+    for (let i = 0; i < MOTES; i++) {
+      this.moteBase[i * 4] = rnd() * 6 - 3;
+      this.moteBase[i * 4 + 1] = 0.1 + rnd() * 2.6;
+      this.moteBase[i * 4 + 2] = rnd() * 6 - 3;
+      this.moteBase[i * 4 + 3] = 0.35 + rnd() * 0.65;
+    }
+    const mg = new THREE.BufferGeometry();
+    mg.setAttribute('position', new THREE.BufferAttribute(this.motePos, 3));
+    mg.setAttribute('color', new THREE.BufferAttribute(this.moteCol, 3));
+    this.motes = new THREE.Points(
+      mg,
+      new THREE.PointsMaterial({
+        size: 0.028,
+        map: radialTexture(32, [
+          [0, 'rgba(255,255,255,1)'],
+          [0.5, 'rgba(255,255,255,0.4)'],
+          [1, 'rgba(255,255,255,0)'],
+        ]),
+        sizeAttenuation: true,
+        vertexColors: true,
+        transparent: true,
+        blending: THREE.AdditiveBlending,
+        depthWrite: false,
+        fog: false,
+      }),
+    );
+    this.motes.frustumCulled = false;
+    this.scene.add(this.motes);
+
+    const tex = makeTextures();
+    const mats = makeMaterials(tex);
+    this.level = buildLevel(this.map, mats);
+    this.loadRealAssets(mats);
+    this.scene.add(this.level.group);
+    this.fx = new Fx(this.scene);
+
+    this.rt = new THREE.WebGLRenderTarget(4, 4, { type: THREE.HalfFloatType, depthBuffer: true });
+    this.view.root.visible = false;
+    window.addEventListener('resize', () => this.resize());
+    this.resize();
+    this.bindNet();
+  }
+
+  /**
+   * Swap the procedural stand-ins for real assets as they arrive. Everything is optional: if a file is
+   * missing the procedural surfaces stay, so the first frame is never black and nothing blocks start-up.
+   */
+  private loadRealAssets(mats: Record<string, THREE.Material>): void {
+    void loadRealTextures().then((sets) => {
+      for (const [id, set] of Object.entries(sets) as [TexId, NonNullable<(typeof sets)[TexId]>][]) {
+        const mat = mats[id];
+        if (!mat) continue;
+        applyRealSet(mat as THREE.MeshStandardMaterial, set);
+        // the scanned tile and plank sets are very dark: lift the albedo so they still read under a weapon light
+        const gain = GAIN[id];
+        if (gain) (mat as THREE.MeshStandardMaterial).color.setScalar(gain);
+      }
+      // warehouse containers: same scanned corrugation, re-tinted rust red (the scan is green paint)
+      const red = mats.containerRed as THREE.MeshStandardMaterial | undefined;
+      if (red && sets.corrugated) {
+        red.map = tintedAlbedo(sets.corrugated.map, 0.6, 0.26, 0.16);
+        red.needsUpdate = true;
+      }
+      // the wall cladding shares the scanned corrugation, just darker
+      const clad = mats.cladding as THREE.MeshStandardMaterial | undefined;
+      const corr = mats.corrugated as THREE.MeshStandardMaterial | undefined;
+      if (clad && corr && sets.corrugated) {
+        clad.map = corr.map;
+        clad.normalMap = corr.normalMap;
+        clad.roughnessMap = corr.roughnessMap;
+        clad.metalnessMap = corr.metalnessMap;
+        clad.aoMap = corr.aoMap;
+        clad.needsUpdate = true;
+      }
+    });
+    void loadHDRI('hdri/abandoned_tiled_room_1k.hdr').then((tex) => {
+      if (!tex) return;
+      const pmrem = new THREE.PMREMGenerator(this.renderer);
+      const env = pmrem.fromEquirectangular(tex).texture;
+      tex.dispose();
+      pmrem.dispose();
+      this.scene.environment = env;
+      this.scene.environmentIntensity = 0.3; // enough for speculars on metal and wet tile, corners stay dark
+      this.view.scene.environment = env;
+      this.view.scene.environmentIntensity = 0.9;
+    });
+  }
+
+  // ------------------------------------------------------------------ net
+  private bindNet(): void {
+    const net = this.net;
+    net.on('match_start', (m) => this.startMatch(m));
+    net.on('snapshot', (m) => this.remote.ingest(m));
+    net.on('shot', (m) => this.onShot(m));
+    net.on('enemy_shot', (m) => {
+      const e = this.enemies.get(m.eid);
+      if (e) e.h.muzzle.getWorldPosition(tmpA);
+      else tmpA.set(m.o[0], m.o[1], m.o[2]);
+      tmpB.set(m.d[0], m.d[1], m.d[2]);
+      this.fx.flash(tmpA, tmpB);
+      this.fx.smoke(tmpA, tmpB, 1);
+      // a hit streak stops short of the camera so it does not smear across the whole frame
+      const reach = m.hit !== null ? Math.max(2, Math.hypot(this.pos.x - m.o[0], this.pos.z - m.o[2]) - 1.5) : 12;
+      this.fx.tracer(tmpA, tmpC.copy(tmpA).addScaledVector(tmpB, reach));
+      this.audio.enemyShot(m.o[0], m.o[2]);
+    });
+    net.on('damage', (m) => {
+      if (m.target !== net.pid || m.amount <= 0) return; // a 0-damage hit (e.g. ENEMY_DAMAGE_SCALE=0) is not a hit
+      this.hurt = 1;
+      this.shake = Math.min(1, this.shake + 0.6);
+      this.audio.click('hurt');
+      if (m.dir) {
+        const ang = Math.atan2(-m.dir[0], -m.dir[2]) - this.yaw; // attacker bearing relative to view
+        this.hud.damageFrom(wrapAngle(ang));
+      }
+    });
+    net.on('kill', (m) => {
+      const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+      const killer = m.victimKind === 'player' ? 'HOSTILE' : esc((this.names.get(m.killer) ?? 'OPERATOR').toUpperCase());
+      const victim = m.victimKind === 'player' ? esc((this.names.get(m.victim) ?? 'OPERATOR').toUpperCase()) : `HOSTILE-${String(m.victim).padStart(2, '0')}`;
+      this.hud.feed(`<b>${killer}</b> ▸ ${victim}${m.headshot ? ' ◎' : ''}`);
+      if (m.victimKind === 'enemy' && m.killer === net.pid) this.audio.click('kill');
+    });
+    net.on('player_event', (m) => {
+      if (m.id !== net.pid) return;
+      if (m.ev === 'down') {
+        this.dead = true;
+        this.respawnAt = Date.now() + PLAYER.respawnMs;
+        this.view.cancelReload();
+      } else if (m.ev === 'respawn' && m.pos) {
+        this.dead = false;
+        this.pos.set(m.pos[0], 0, m.pos[2]);
+        this.yaw = 0;
+        this.pitch = 0;
+        this.vel.set(0, 0, 0);
+        this.hurt = 0;
+      }
+    });
+    net.on('hostage', (m) => {
+      if (m.state === 'securing') this.hud.setObjective('SECURING HOSTAGE…');
+      else if (m.state === 'rescued') {
+        this.hud.setObjective('HOSTAGE SECURED', 'done');
+        this.audio.click('secure');
+      } else this.hud.setObjective('LOCATE & SECURE HOSTAGE');
+    });
+    net.on('correct', (m) => {
+      this.pos.set(m.p[0], 0, m.p[2]);
+    });
+  }
+
+  private onShot(m: Extract<ServerMsg, { t: 'shot' }>): void {
+    const mine = m.by === this.net.pid;
+    const hitP = m.hit.p;
+    if (hitP) {
+      // find the surface normal for the bullet hole
+      const wh = raycastBoxes(m.o, m.d, this.map.colliders, 120);
+      if (wh && m.hit.k === 'world') this.fx.decal(tmpA.set(hitP[0], hitP[1], hitP[2]), tmpB.set(wh.n[0], wh.n[1], wh.n[2]));
+      else if (m.hit.k === 'enemy') this.fx.tracer(tmpA.set(m.o[0], m.o[1] - 0.12, m.o[2]), tmpB.set(hitP[0], hitP[1], hitP[2]));
+    }
+    if (mine) {
+      if (m.hit.k === 'enemy') {
+        this.hud.hitmarker(m.kill);
+        this.audio.click('hit');
+      }
+      return;
+    }
+    const op = this.ops.get(m.by);
+    if (op) op.h.muzzle.getWorldPosition(tmpA);
+    else tmpA.set(m.o[0], m.o[1] - 0.15, m.o[2]);
+    tmpB.set(m.d[0], m.d[1], m.d[2]);
+    this.fx.flash(tmpA, tmpB);
+    this.fx.smoke(tmpA, tmpB, 1);
+    if (hitP) this.fx.tracer(tmpA, tmpC.set(hitP[0], hitP[1], hitP[2]));
+    this.audio.shot(false, m.o[0], m.o[2]);
+  }
+
+  // ------------------------------------------------------------------ match lifecycle
+  private clearEntities(): void {
+    for (const a of this.ops.values()) this.scene.remove(a.h.root);
+    for (const a of this.enemies.values()) this.scene.remove(a.h.root);
+    if (this.hostage) this.scene.remove(this.hostage.root);
+    this.ops.clear();
+    this.enemies.clear();
+    this.hostage = null;
+  }
+
+  /** Show the spawn view while the room counts down. */
+  setCountdown(n: number): void {
+    this.mode = 'countdown';
+    this.clearEntities();
+    this.view.root.visible = false;
+    const sp = this.map.spawns[0]!;
+    this.pos.set(sp.pos[0], 0, sp.pos[2]);
+    this.yaw = sp.yaw;
+    this.pitch = 0;
+    this.hud.countdown(n);
+  }
+
+  private startMatch(m: Extract<ServerMsg, { t: 'match_start' }>): void {
+    this.clearEntities();
+    this.remote.clear();
+    this.names.clear();
+    for (const p of m.players) {
+      this.names.set(p.id, p.username);
+      if (p.id === this.net.pid) {
+        this.pos.set(p.pos[0], 0, p.pos[2]);
+        this.yaw = p.yaw;
+        this.pitch = 0;
+        continue;
+      }
+      const h = buildHumanoid('operator', p.username);
+      h.root.position.set(p.pos[0], 0, p.pos[2]);
+      h.root.rotation.y = p.yaw;
+      this.scene.add(h.root);
+      this.ops.set(p.id, { h, crouch: 0 });
+    }
+    for (const e of m.enemies) {
+      const h = buildHumanoid('hostile');
+      h.root.position.set(e.pos[0], 0, e.pos[2]);
+      h.root.rotation.y = e.yaw;
+      this.scene.add(h.root);
+      this.enemies.set(e.id, { h, crouch: 0 });
+    }
+    const hs = buildHumanoid('hostage');
+    hs.root.position.set(m.hostage.pos[0], 0, m.hostage.pos[2]);
+    hs.root.rotation.y = m.hostage.yaw;
+    this.scene.add(hs.root);
+    this.hostage = hs;
+
+    this.vel.set(0, 0, 0);
+    this.crouch = false;
+    this.dead = false;
+    this.hp = PLAYER.maxHp;
+    this.ammo = WEAPON.mag;
+    this.reserve = WEAPON.reserve;
+    this.hurt = 0;
+    this.recoilPitch = this.recoilYaw = 0;
+    this.mode = 'match';
+    this.view.root.visible = true;
+    this.opCount = m.players.length;
+    this.hud.countdown(null);
+    this.hud.setObjective('LOCATE & SECURE HOSTAGE');
+    this.hud.setRoom(this.roomCode, this.opCount);
+    this.hud.down(null);
+  }
+
+  endMatch(result: 'success' | 'failed'): void {
+    this.mode = 'results';
+    this.hud.setObjective(result === 'success' ? 'HOSTAGE SECURED' : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
+    this.hud.prompt(null);
+  }
+
+  toLobby(): void {
+    this.mode = 'lobby';
+    this.clearEntities();
+    this.view.root.visible = false;
+    this.hud.countdown(null);
+  }
+
+  resize(): void {
+    const c = this.renderer.domElement;
+    const w = Math.max(1, c.clientWidth);
+    const h = Math.max(1, c.clientHeight);
+    this.renderer.setSize(w, h, false);
+    const size = this.renderer.getDrawingBufferSize(new THREE.Vector2());
+    this.rt.setSize(size.x, size.y);
+    this.camera.aspect = w / h;
+    this.camera.updateProjectionMatrix();
+    this.view.resize(w / h);
+  }
+
+  // ------------------------------------------------------------------ local operator
+  private fire(): void {
+    const spread = lerp(WEAPON.spreadHip + WEAPON.spreadMove * this.moveAmt, WEAPON.spreadAds, this.adsT);
+    // shots go where the camera (and so the crosshair) actually points, body sway included
+    const yaw = this.yaw + this.recoilYaw + this.viewNx + (Math.random() - 0.5) * 2 * spread;
+    const pitch = this.pitch + this.recoilPitch + this.viewNy + (Math.random() - 0.5) * 2 * spread;
+    const d = dirFromYawPitch(yaw, pitch);
+    const o: Vec3 = [this.pos.x, this.eyeY, this.pos.z];
+    this.net.send({ t: 'fire', id: ++this.fireId, o, d });
+    this.ammo = Math.max(0, this.ammo - 1);
+    this.view.kick();
+    this.view.muzzleFlash();
+    this.audio.shot(true);
+    const fwd = tmpA.set(d[0], d[1], d[2]);
+    const right = tmpB.set(Math.cos(this.yaw), 0, -Math.sin(this.yaw));
+    // world-space flash + smoke at the real muzzle: the viewmodel lives in camera space, so lift its muzzle anchor into the world
+    const muzzle = this.view.muzzleCameraSpace(tmpC).applyMatrix4(this.camera.matrixWorld);
+    this.fx.flash(muzzle, fwd);
+    this.fx.smoke(muzzle, fwd, 2);
+    this.fx.shell(
+      tmpC.copy(this.camera.position).addScaledVector(fwd, 0.35).addScaledVector(right, 0.14).setY(this.eyeY - 0.1),
+      new THREE.Vector3().copy(right).multiplyScalar(2 + Math.random()).addScaledVector(fwd, Math.random() * 0.6).setY(1.4 + Math.random()),
+    );
+    this.recoilPitch += 0.011 * (1 - 0.35 * this.adsT);
+    this.recoilYaw += (Math.random() - 0.5) * 0.007;
+    this.shake = Math.min(1, this.shake + 0.22);
+    this.aeKick = 1; // the sensor has to catch up with the flash
+  }
+
+  private updateMatch(dt: number, time: number): void {
+    const inp = this.input;
+    const map = this.map;
+    const me = this.remote.me;
+    this.hp = me.hp;
+
+    // look
+    const sens = SENS * (1 - 0.5 * this.adsT);
+    this.yaw = wrapAngle(this.yaw - inp.dx * sens);
+    this.pitch = clamp(this.pitch - inp.dy * sens, -1.45, 1.45);
+    // smoothed turn rate, in screen widths per second (drives the shutter blur)
+    const half = (this.camera.fov * Math.PI) / 360;
+    const fovV = 2 * half;
+    const fovH = 2 * Math.atan(Math.tan(half) * this.camera.aspect);
+    const dyaw = wrapAngle(this.yaw - this.prevYaw);
+    const dpitch = this.pitch - this.prevPitch;
+    const span = Math.max(time - this.prevLookTime, 1e-3); // real elapsed time, so a slow frame is not read as a flick
+    this.prevYaw = this.yaw;
+    this.prevPitch = this.pitch;
+    this.prevLookTime = time;
+    if (Math.abs(dyaw) > 0.45 || Math.abs(dpitch) > 0.35) this.turnVel.set(0, 0); // respawn / teleport / lock loss: a snap is not a turn
+    else {
+      const k = damp(28, dt);
+      this.turnVel.x += (dyaw / span / fovH - this.turnVel.x) * k;
+      this.turnVel.y += (dpitch / span / fovV - this.turnVel.y) * k;
+    }
+
+    // move
+    const reloading = me.reload > 0;
+    const wantAds = inp.mouseDown(2) && !reloading && !this.dead;
+    if (!this.dead) {
+      if (inp.hit('KeyC') || inp.hit('ControlLeft')) this.crouch = !this.crouch;
+      const f = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0);
+      const s = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0);
+      const moving = f !== 0 || s !== 0;
+      this.sprint = moving && f > 0 && inp.down('ShiftLeft') && !this.crouch && !wantAds;
+      const speed = this.crouch ? PLAYER.crouch : this.sprint ? PLAYER.sprint : PLAYER.walk * (wantAds ? 0.6 : 1);
+      let wx = -Math.sin(this.yaw) * f + Math.cos(this.yaw) * s;
+      let wz = -Math.cos(this.yaw) * f - Math.sin(this.yaw) * s;
+      const len = Math.hypot(wx, wz);
+      if (len > 0) {
+        wx /= len;
+        wz /= len;
+      }
+      const k = damp(moving ? 11 : 14, dt);
+      this.vel.x += (wx * speed - this.vel.x) * k;
+      this.vel.z += (wz * speed - this.vel.z) * k;
+      const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.z * dt };
+      resolveCircle(p, PLAYER.radius, 0.1, 1.7, map.colliders);
+      p.x = clamp(p.x, map.bounds.minX, map.bounds.maxX);
+      p.z = clamp(p.z, map.bounds.minZ, map.bounds.maxZ);
+      const moved = Math.hypot(p.x - this.pos.x, p.z - this.pos.z);
+      this.pos.x = p.x;
+      this.pos.z = p.z;
+      this.speed = moved / dt;
+      this.moveAmt += (Math.min(1, this.speed / PLAYER.walk) - this.moveAmt) * damp(8, dt);
+      const strideLen = this.sprint ? 1.15 : this.crouch ? 0.55 : 0.78;
+      const prev = this.stride;
+      this.stride += (moved / strideLen) * Math.PI;
+      if (Math.floor(this.stride / Math.PI) !== Math.floor(prev / Math.PI)) this.audio.step(this.sprint);
+    } else {
+      this.vel.set(0, 0, 0);
+      this.speed = 0;
+      this.moveAmt += (0 - this.moveAmt) * damp(8, dt);
+    }
+
+    // weapon
+    if (inp.hit('KeyF') && !this.dead) {
+      this.flashlightOn = !this.flashlightOn;
+      this.audio.click('light');
+    }
+    if (inp.hit('KeyR') && !this.dead) this.net.send({ t: 'reload' });
+    this.adsT += ((wantAds && !this.sprint ? 1 : 0) - this.adsT) * damp(13, dt);
+    this.fireCd = Math.max(0, this.fireCd - dt);
+    if (inp.mouseDown(0) && !this.dead && !reloading) {
+      if (this.ammo > 0) {
+        if (this.fireCd <= 0) {
+          this.fire();
+          this.fireCd = 60 / WEAPON.rpm;
+        }
+      } else if (inp.mouseHit(0)) {
+        this.audio.click('dry');
+        this.net.send({ t: 'reload' });
+      }
+    }
+    if (reloading) {
+      if (!this.wasReloading) this.reloadStage = 0;
+      const t = 1 - me.reload / (WEAPON.reloadMs / 1000);
+      if (this.reloadStage === 0 && t > 0.18) {
+        this.audio.click('magout');
+        this.reloadStage = 1;
+      } else if (this.reloadStage === 1 && t > 0.58) {
+        this.audio.click('magin');
+        this.reloadStage = 2;
+      } else if (this.reloadStage === 2 && t > 0.8) {
+        this.audio.click('bolt');
+        this.reloadStage = 3;
+      }
+      if (!this.view.reloading) this.view.startReload();
+    } else if (this.wasReloading) this.view.cancelReload();
+    this.wasReloading = reloading;
+    this.ammo = me.ammo;
+    this.reserve = me.reserve;
+
+    // camera rig: stride bob + breathing + handheld noise + recoil
+    const targetEye = this.dead ? 0.28 : this.crouch ? PLAYER.crouchEye : PLAYER.eye;
+    this.eyeY += (targetEye - this.eyeY) * damp(this.dead ? 5 : 10, dt);
+    this.recoilPitch -= this.recoilPitch * damp(7, dt);
+    this.recoilYaw -= this.recoilYaw * damp(7, dt);
+    this.shake = Math.max(0, this.shake - dt * 3.2);
+    this.hurt = Math.max(0, this.hurt - dt * 1.4);
+    const bobK = this.moveAmt * (1 - 0.7 * this.adsT) * (this.sprint ? 1.7 : this.crouch ? 0.6 : 1);
+    const bobY = Math.sin(this.stride * 2) * 0.026 * bobK;
+    const bobX = Math.sin(this.stride) * 0.018 * bobK;
+    // chest-mount motion: breathing (quicker after sprinting) plus slow, irregular postural sway
+    this.exert += ((this.sprint && this.speed > 3 ? 1 : 0) - this.exert) * damp(0.45, dt);
+    const br = Math.sin(time * (1.7 + 1.5 * this.exert));
+    const breathe = br * (0.0055 + 0.006 * this.exert);
+    const nx = (Math.sin(time * 0.83) * 0.6 + Math.sin(time * 2.31 + 1.3) * 0.4 + Math.sin(time * 0.37 + 0.5) * 0.8) * 0.0045 + (Math.random() - 0.5) * 0.03 * this.shake;
+    const ny = (Math.sin(time * 1.07 + 0.7) * 0.6 + Math.sin(time * 2.93) * 0.4 + Math.sin(time * 0.29) * 0.7) * 0.0038 + br * 0.0025 + (Math.random() - 0.5) * 0.03 * this.shake;
+    const swayRoll = Math.sin(time * 0.61) * 0.006 + Math.sin(time * 1.9 + 2) * 0.003;
+    this.viewNx = nx;
+    this.viewNy = ny;
+    const rx = Math.cos(this.yaw);
+    const rz = -Math.sin(this.yaw);
+    const side = this.vel.x * rx + this.vel.z * rz;
+    const cam = this.camera;
+    cam.position.set(this.pos.x + rx * bobX, this.eyeY + bobY + breathe, this.pos.z + rz * bobX);
+    cam.rotation.set(
+      clamp(this.pitch + this.recoilPitch + ny, -1.5, 1.5),
+      this.yaw + this.recoilYaw + nx,
+      -side * 0.006 + Math.sin(this.stride) * 0.007 * bobK + swayRoll + (this.dead ? 0.5 : 0),
+    );
+    cam.fov = lerp(78, 55, this.adsT);
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const fwd = cam.getWorldDirection(tmpA);
+
+    // flashlight (beam lags the view a touch), bounce estimate for the viewmodel fill light
+    this.beamDir.lerp(fwd, damp(16, dt)).normalize();
+    this.flashI += ((this.flashlightOn && !this.dead ? 1 : 0) - this.flashI) * damp(30, dt);
+    const spot = this.spot;
+    spot.intensity = FLASH_I * this.flashI;
+    spot.position.copy(cam.position).addScaledVector(fwd, 0.25);
+    spot.position.x += rx * 0.14;
+    spot.position.z += rz * 0.14;
+    spot.position.y -= 0.12;
+    spot.target.position.copy(spot.position).addScaledVector(this.beamDir, 10);
+    this.updateBeamFx(time);
+    const wh = raycastBoxes([cam.position.x, cam.position.y, cam.position.z], [fwd.x, fwd.y, fwd.z], map.colliders, 12);
+    const bounce = wh ? Math.pow(1 - wh.t / 12, 2) : 0;
+    // a figure standing in the beam counts as a near surface for the sensor as well
+    let near = wh ? wh.t : 12;
+    const figure = (actors: Iterable<Actor>): void => {
+      for (const o of actors) {
+        const p = o.h.root.position;
+        const vx = p.x - cam.position.x;
+        const vy = p.y + 1.2 - cam.position.y;
+        const vz = p.z - cam.position.z;
+        const t = vx * fwd.x + vy * fwd.y + vz * fwd.z;
+        if (t > 0.2 && t < near && Math.hypot(vx - fwd.x * t, vy - fwd.y * t, vz - fwd.z * t) < 0.6) near = t;
+      }
+    };
+    figure(this.enemies.values());
+    figure(this.ops.values());
+    const close = Math.pow(1 - Math.min(near, 12) / 12, 2);
+
+    this.view.update(dt, {
+      ads: this.adsT,
+      sprint: this.sprint && this.speed > 2 ? 1 : 0,
+      phase: this.stride,
+      move: this.moveAmt,
+      dx: inp.dx,
+      dy: inp.dy,
+      bounce,
+      flashlight: this.flashlightOn && !this.dead,
+      crouch: this.crouch ? 1 : 0,
+    });
+    // the viewmodel scene is camera-local: its camera stays at the origin, so the rifle pose IS the offset
+
+    // sensor exposure: blown out when the beam hits something close, recovers slowly
+    const targetExp = (this.flashlightOn ? 1.15 : 0.8) * (1 - (this.flashlightOn ? 0.78 : 0.3) * close);
+    // auto-exposure lags like a real sensor: sweeping onto something bright leaves the picture briefly
+    // over-exposed, then it settles in ~0.4 s; opening up again (towards darkness) is quicker
+    this.exposure += (targetExp * (1 - 0.22 * this.aeKick) - this.exposure) * damp(targetExp < this.exposure ? 2.6 : 6.5, dt);
+    this.aeKick = Math.max(0, this.aeKick - dt / 0.45);
+    this.audio.setListener(this.pos.x, this.pos.z, this.yaw);
+
+    // network state at 20 Hz
+    this.stateAcc += dt;
+    if (this.stateAcc >= 1 / 20) {
+      this.stateAcc = 0;
+      const flags = (this.crouch ? F_CROUCH : 0) | (this.sprint ? F_SPRINT : 0) | (this.adsT > 0.5 ? F_ADS : 0) | (this.flashlightOn ? F_FLASHLIGHT : 0) | (reloading ? F_RELOADING : 0);
+      this.net.send({ t: 'state', n: ++this.stateSeq, p: [this.pos.x, 0, this.pos.z], yaw: this.yaw, pitch: this.pitch, f: flags });
+    }
+
+    this.updateRemotes(dt);
+
+    // HUD
+    const h = this.remote.hostage;
+    const dh = Math.hypot(this.pos.x - map.hostage.pos[0], this.pos.z - map.hostage.pos[2]);
+    if (h.state === 0 && dh < HOSTAGE.range && !this.dead) {
+      this.hud.prompt('<kbd>E</kbd>SECURE HOSTAGE');
+      if (inp.hit('KeyE')) this.net.send({ t: 'interact' });
+    } else if (h.state === 1 && h.by === this.net.pid) this.hud.prompt('SECURING HOSTAGE', h.progress);
+    else this.hud.prompt(null);
+    this.hud.setAmmo(this.ammo, this.reserve, reloading);
+    this.hud.setHealth(this.hp);
+    this.hud.setStance(`${this.crouch ? 'CROUCH' : this.sprint ? 'SPRINT' : 'STAND'} · LIGHT ${this.flashlightOn ? 'ON' : 'OFF'}`);
+    this.hud.setAds(this.adsT > 0.4);
+    this.hud.down(this.dead ? (this.respawnAt - Date.now()) / 1000 : null);
+    this.statusAcc += dt;
+    if (this.statusAcc > 0.5) {
+      this.statusAcc = 0;
+      this.hud.setStatus(`ROOM ${this.roomCode} · ${this.opCount} OP · PING ${Math.round(this.net.rtt)} ms · ${this.remote.snapsPerSec} SNAP/s`);
+    }
+  }
+
+  private updateRemotes(dt: number): void {
+    const ts = Date.now() + this.net.serverOffset - 100;
+    // Interpolated placement; returns the apparent speed (m/s) or -1 when there is no sample yet.
+    const place = (a: Actor, track: Parameters<RemoteWorld['sample']>[0], scaleY: boolean): number => {
+      if (!this.remote.sample(track, ts, S)) return -1;
+      const root = a.h.root;
+      const sp = Math.hypot(S.x - root.position.x, S.z - root.position.z) / Math.max(dt, 1e-3);
+      root.position.set(S.x, S.y, S.z);
+      root.rotation.y = S.yaw;
+      if (scaleY) {
+        a.crouch += (((S.a & F_CROUCH) !== 0 ? 1 : 0) - a.crouch) * damp(10, dt);
+        root.scale.y = 1 - 0.36 * a.crouch;
+      }
+      return sp;
+    };
+    for (const [id, track] of this.remote.players) {
+      if (id === this.net.pid) continue;
+      const op = this.ops.get(id);
+      if (!op) continue;
+      const sp = place(op, track, true);
+      if (sp < 0) continue;
+      const dead = (S.a & F_DEAD) !== 0;
+      op.h.setFlashlight((S.a & F_FLASHLIGHT) !== 0 && !dead);
+      if (dead) op.h.setDead();
+      op.h.update(dt, sp, true, S.pitch);
+    }
+    for (const [id, track] of this.remote.enemies) {
+      const e = this.enemies.get(id);
+      if (!e) continue;
+      const sp = place(e, track, false);
+      if (sp < 0) continue;
+      const state = S.a;
+      if (state === ENEMY_STATE.DEAD) e.h.setDead();
+      e.h.update(dt, sp, state === ENEMY_STATE.ATTACK);
+    }
+    this.hostage?.setRescued(this.remote.hostage.state === 2);
+  }
+
+  /** Light shaft + dust motes: both follow the weapon light and fade with it. */
+  private updateBeamFx(time: number): void {
+    const on = this.flashI > 0.02;
+    this.shaft.visible = on;
+    this.core.visible = on;
+    this.motes.visible = on;
+    for (const sp of this.haze) sp.visible = on;
+    if (!on) return;
+    const s = this.spot;
+    const dir = this.beamDir;
+    for (let i = 0; i < this.haze.length; i++) {
+      const sp = this.haze[i]!;
+      const d = HAZE_D[i]!;
+      sp.position.copy(s.position).addScaledVector(dir, d);
+      const r = d * 0.2 * 1.3; // roughly the spill cone's radius at this distance
+      sp.scale.set(r * 2, r * 2, 1);
+      sp.material.opacity = (0.06 * this.flashI) / (1 + d * 0.25);
+    }
+    this.shaft.position.copy(s.position).addScaledVector(dir, 0.6); // start the haze a little ahead of the lens
+    this.shaft.lookAt(tmpC.copy(this.shaft.position).sub(dir)); // the cone opens toward -Z
+    (this.shaft.material as THREE.ShaderMaterial).uniforms.uOpacity!.value = 0.11 * this.flashI;
+    this.core.position.copy(this.shaft.position);
+    this.core.quaternion.copy(this.shaft.quaternion);
+    (this.core.material as THREE.ShaderMaterial).uniforms.uOpacity!.value = 0.2 * this.flashI;
+    const cam = this.camera.position;
+    const pos = this.motePos;
+    const col = this.moteCol;
+    const base = this.moteBase;
+    const cosO = Math.cos(0.3);
+    const cosI = Math.cos(0.1);
+    for (let i = 0; i < MOTES; i++) {
+      const o = i * 4;
+      const x = cam.x + ((((base[o]! + time * 0.03 - cam.x) % 6) + 9) % 6) - 3; // wrap a 6 m box around the camera
+      const z = cam.z + ((((base[o + 2]! + time * 0.02 - cam.z) % 6) + 9) % 6) - 3;
+      const y = base[o + 1]! + Math.sin(time * 0.4 + i) * 0.05;
+      pos[i * 3] = x;
+      pos[i * 3 + 1] = y;
+      pos[i * 3 + 2] = z;
+      const vx = x - s.position.x;
+      const vy = y - s.position.y;
+      const vz = z - s.position.z;
+      const along = vx * dir.x + vy * dir.y + vz * dir.z;
+      const c = along / (Math.hypot(vx, vy, vz) || 1e-3);
+      let k = 0;
+      if (along > 0.3 && along < 14) k = clamp((c - cosO) / (cosI - cosO), 0, 1) * (1 - along / 14) * Math.min(1, along / 1.5);
+      k *= base[o + 3]! * this.flashI * 0.8;
+      col[i * 3] = 0.78 * k;
+      col[i * 3 + 1] = 0.85 * k;
+      col[i * 3 + 2] = k;
+    }
+    this.motes.geometry.attributes.position!.needsUpdate = true;
+    this.motes.geometry.attributes.color!.needsUpdate = true;
+  }
+
+  private updateIdle(time: number): void {
+    const cam = this.camera;
+    if (this.mode === 'lobby') {
+      cam.position.set(Math.sin(time * 0.07) * 0.5, 1.58 + Math.sin(time * 1.3) * 0.006, 13.1);
+      cam.rotation.set(Math.sin(time * 0.17) * 0.03, Math.sin(time * 0.11) * 0.2 + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
+    } else if (this.mode === 'countdown') {
+      cam.position.set(this.pos.x, PLAYER.eye + Math.sin(time * 1.3) * 0.006, this.pos.z);
+      cam.rotation.set(0, this.yaw + Math.sin(time * 0.9) * 0.003, Math.sin(time * 0.13) * 0.012);
+    }
+    cam.fov = 78;
+    cam.updateProjectionMatrix();
+    cam.updateMatrixWorld();
+    const fwd = cam.getWorldDirection(tmpA);
+    this.beamDir.lerp(fwd, damp(16, 0.016)).normalize();
+    this.flashI += (1 - this.flashI) * 0.2;
+    this.spot.intensity = FLASH_I * this.flashI;
+    this.spot.position.copy(cam.position).addScaledVector(fwd, 0.25);
+    this.spot.position.y -= 0.12;
+    this.spot.target.position.copy(this.spot.position).addScaledVector(this.beamDir, 10);
+    this.updateBeamFx(time);
+    this.hurt = Math.max(0, this.hurt - 0.02);
+    this.exposure += (1.1 - this.exposure) * 0.02;
+  }
+
+  // ------------------------------------------------------------------ frame
+  frame(dt: number, time: number): void {
+    dt = Math.min(dt, 0.05);
+    if (this.mode === 'match') this.updateMatch(dt, time);
+    else this.updateIdle(time);
+    this.level.update(time, this.camera.position, this.pool);
+    this.fx.update(dt);
+    this.hud.update(dt);
+
+    const u = this.post.uniforms;
+    u.uTime.value = time;
+    u.uAds.value = this.mode === 'match' ? this.adsT : 0;
+    u.uHurt.value = this.mode === 'match' ? Math.max(this.hurt, this.hp <= 35 && !this.dead ? 0.25 : 0) : 0;
+    u.uDead.value = this.mode === 'match' && this.dead ? 1 : 0;
+    u.uExposure.value = this.exposure;
+    // shutter smear for this frame (about 1/80 s of exposure) while turning, zero in menus
+    const live = this.mode === 'match' && !this.dead;
+    // shutter smear: only on genuinely fast flicks (deadzone), and never more than a few pixels
+    const dead = (v: number): number => (Math.abs(v) < 2 ? 0 : v - Math.sign(v) * 2);
+    u.uTurnVel.value.set(live ? clamp(dead(this.turnVel.x) * 0.012, -0.007, 0.007) : 0, live ? clamp(dead(this.turnVel.y) * 0.012, -0.005, 0.005) : 0);
+
+    const r = this.renderer;
+    r.setRenderTarget(this.rt);
+    r.clear();
+    r.render(this.scene, this.camera);
+    if (this.view.root.visible) {
+      r.clearDepth();
+      r.render(this.view.scene, this.view.camera);
+    }
+    this.post.render(r, this.rt.texture, this.rt.width, this.rt.height);
+  }
+}

@@ -1,0 +1,353 @@
+// Headless end-to-end gate for the vertical slice (no browser needed).
+// Boots the real server on a temp DB, drives two WebSocket clients through a full match
+// (lobby → sync → combat → rescue → results), then checks the REST API and the SQLite rows.
+// Run with: npm run test:slice
+import { spawn, type ChildProcess } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { fileURLToPath } from 'node:url';
+import WebSocket from 'ws';
+import { segmentBlocked } from '../shared/collision.js';
+import { ENEMY_STATE, F_FLASHLIGHT, F_SPRINT, PLAYER } from '../shared/constants.js';
+import { COMPOUND_V1 } from '../shared/map.js';
+import { dirFromYawPitch, yawPitchTo, type Vec3 } from '../shared/math.js';
+import { ES, PS, type ClientMsg, type ServerMsg } from '../shared/protocol.js';
+
+const ROOT = fileURLToPath(new URL('..', import.meta.url));
+const PORT = 3200 + Math.floor(Math.random() * 300);
+const BASE = `http://127.0.0.1:${PORT}`;
+const DB = path.join(os.tmpdir(), `breachcam-slice-${process.pid}.db`);
+const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
+
+let failures = 0;
+function check(label: string, ok: boolean, detail = ''): void {
+  console.log(`${ok ? '  ✓' : '  ✗'} ${label}${detail ? ` — ${detail}` : ''}`);
+  if (!ok) failures++;
+}
+
+type Msg<T extends ServerMsg['t']> = Extract<ServerMsg, { t: T }>;
+type Snap = Msg<'snapshot'>;
+
+class TestClient {
+  readonly ws: WebSocket;
+  readonly log: ServerMsg[] = [];
+  pid = 0;
+  snap: Snap | null = null;
+  lobby: Msg<'lobby_state'> | null = null;
+  matchStart: Msg<'match_start'> | null = null;
+  matchEnd: Msg<'match_end'> | null = null;
+  readonly shots: Msg<'shot'>[] = [];
+  readonly kills: Msg<'kill'>[] = [];
+  readonly corrections: Msg<'correct'>[] = [];
+  private readonly waiters: { t: string; pred: (m: ServerMsg) => boolean; resolve: (m: ServerMsg) => void }[] = [];
+
+  constructor(readonly name: string) {
+    this.ws = new WebSocket(`ws://127.0.0.1:${PORT}/ws`);
+    this.ws.on('message', (data) => {
+      const m = JSON.parse(String(data)) as ServerMsg;
+      this.log.push(m);
+      if (m.t === 'welcome') this.pid = m.pid;
+      else if (m.t === 'snapshot') this.snap = m;
+      else if (m.t === 'lobby_state') this.lobby = m;
+      else if (m.t === 'match_start') this.matchStart = m;
+      else if (m.t === 'match_end') this.matchEnd = m;
+      else if (m.t === 'shot') this.shots.push(m);
+      else if (m.t === 'kill') this.kills.push(m);
+      else if (m.t === 'correct') this.corrections.push(m);
+      for (const w of [...this.waiters]) {
+        if (w.t === m.t && w.pred(m)) {
+          this.waiters.splice(this.waiters.indexOf(w), 1);
+          w.resolve(m);
+        }
+      }
+    });
+  }
+
+  open(): Promise<void> {
+    return new Promise((resolve, reject) => {
+      this.ws.once('open', () => resolve());
+      this.ws.once('error', reject);
+    });
+  }
+
+  send(m: ClientMsg): void {
+    this.ws.send(JSON.stringify(m));
+  }
+
+  /** Wait for a message (already-received ones count). */
+  wait<T extends ServerMsg['t']>(t: T, pred: (m: Msg<T>) => boolean = () => true, timeout = 10000): Promise<Msg<T>> {
+    const hit = this.log.find((m) => m.t === t && pred(m as Msg<T>)) as Msg<T> | undefined;
+    if (hit) return Promise.resolve(hit);
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new Error(`${this.name}: timed out waiting for "${t}"`)), timeout);
+      this.waiters.push({
+        t,
+        pred: (m) => pred(m as Msg<T>),
+        resolve: (m) => {
+          clearTimeout(timer);
+          resolve(m as Msg<T>);
+        },
+      });
+    });
+  }
+
+  /** Row for a player (or enemy) in the latest snapshot. */
+  row(id: number, enemy = false): number[] | undefined {
+    const rows = this.snap ? (enemy ? this.snap.es : this.snap.ps) : [];
+    return rows.find((r) => r[enemy ? ES.ID : PS.ID] === id);
+  }
+
+  close(): void {
+    this.ws.close();
+  }
+}
+
+class Walker {
+  yaw = 0;
+  n = 0;
+  constructor(
+    readonly c: TestClient,
+    public x: number,
+    public z: number,
+  ) {}
+
+  send(sprint = false): void {
+    this.c.send({ t: 'state', n: ++this.n, p: [this.x, 0, this.z], yaw: this.yaw, pitch: 0, f: F_FLASHLIGHT | (sprint ? F_SPRINT : 0) });
+  }
+
+  /** One 50 ms step toward (tx, tz); true when arrived. */
+  step(tx: number, tz: number, sprint = true): boolean {
+    const d = Math.hypot(tx - this.x, tz - this.z);
+    if (d < 0.05) return true;
+    const s = Math.min(d, PLAYER.sprint * 0.05);
+    this.yaw = Math.atan2(-(tx - this.x), -(tz - this.z));
+    this.x += ((tx - this.x) / d) * s;
+    this.z += ((tz - this.z) / d) * s;
+    this.send(sprint);
+    return d - s < 0.05;
+  }
+}
+
+async function getJson<T>(url: string): Promise<{ status: number; body: T }> {
+  const res = await fetch(BASE + url);
+  return { status: res.status, body: (await res.json()) as T };
+}
+
+async function main(): Promise<void> {
+  const server: ChildProcess = spawn(process.execPath, ['--import', 'tsx', 'server/index.ts'], {
+    cwd: ROOT,
+    env: { ...process.env, PORT: String(PORT), HOST: '127.0.0.1', BREACHCAM_DB: DB, ENEMY_DAMAGE_SCALE: '0.2' },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  let serverLog = '';
+  server.stdout?.on('data', (d) => (serverLog += String(d)));
+  server.stderr?.on('data', (d) => (serverLog += String(d)));
+  const stopServer = (): void => {
+    server.kill('SIGTERM');
+  };
+
+  try {
+    console.log(`\nBREACHCAM slice test — server :${PORT}, db ${DB}\n`);
+
+    // ---------------------------------------------------------------- boot + REST
+    console.log('1. Boot & REST');
+    let health: { status: string; db: string } | null = null;
+    for (let i = 0; i < 60 && !health; i++) {
+      try {
+        health = (await getJson<{ status: string; db: string }>('/api/health')).body;
+      } catch {
+        await sleep(150);
+      }
+    }
+    check('server boots and /api/health is ok', health?.status === 'ok' && health?.db === 'ok', JSON.stringify(health));
+    const empty = await getJson<{ leaderboard: unknown[] }>('/api/leaderboard');
+    check('leaderboard starts empty', empty.status === 200 && empty.body.leaderboard.length === 0);
+
+    // ---------------------------------------------------------------- lobby
+    console.log('\n2. Lobby');
+    const a = new TestClient('Viper');
+    const b = new TestClient('Ghost');
+    await Promise.all([a.open(), b.open()]);
+    a.send({ t: 'hello', username: 'Viper' });
+    b.send({ t: 'hello', username: 'Ghost' });
+    const [wa, wb] = await Promise.all([a.wait('welcome'), b.wait('welcome')]);
+    check('two clients identify (players rows created)', wa.pid > 0 && wb.pid > 0 && wa.pid !== wb.pid, `pids ${wa.pid}, ${wb.pid}`);
+    const prof = await getJson<{ player: { username: string } }>('/api/players/Viper');
+    check('GET /api/players/Viper returns the DB row', prof.status === 200 && prof.body.player.username === 'Viper');
+
+    a.send({ t: 'lobby_create' });
+    const created = await a.wait('lobby_state');
+    check('room created with a 5-char code', /^[A-Z0-9]{5}$/.test(created.code), created.code);
+    b.send({ t: 'lobby_join', code: created.code });
+    await b.wait('lobby_state', (m) => m.players.length === 2);
+    check('second client joined; both rosters show 2 operators', a.lobby?.players.length === 2 && b.lobby?.players.length === 2);
+    const lobbies = await getJson<{ lobbies: { room_code: string; player_count: number }[] }>('/api/lobbies');
+    check('GET /api/lobbies lists the room', lobbies.body.lobbies.some((l) => l.room_code === created.code && l.player_count === 2));
+
+    a.send({ t: 'lobby_start' });
+    await a.wait('lobby_state', (m) => m.status === 'countdown');
+    const [msA, msB] = await Promise.all([a.wait('match_start'), b.wait('match_start')]);
+    check('both clients receive match_start', msA.matchId === msB.matchId && msA.players.length === 2, `match ${msA.matchId}, ${msA.enemies.length} hostiles`);
+    check('spawns face the same sightline (yaw 0, side by side)', msA.players.every((p) => p.yaw === 0 && p.pos[2] > 12));
+    await a.wait('snapshot');
+    await b.wait('snapshot');
+    check('snapshots arrive (20 Hz)', a.snap !== null && b.snap !== null);
+
+    // ---------------------------------------------------------------- sync
+    console.log('\n3. Real-time sync');
+    const meA = msA.players.find((p) => p.id === wa.pid)!;
+    const wa1 = new Walker(a, meA.pos[0], meA.pos[2]);
+    for (let i = 0; i < 20; i++) {
+      wa1.step(meA.pos[0], meA.pos[2] - 5.6);
+      await sleep(50);
+    }
+    await sleep(200);
+    const seenByB = b.row(wa.pid);
+    check('B sees A move down the corridor', !!seenByB && Math.abs(seenByB[PS.Z]! - wa1.z) < 1.0 && Math.abs(seenByB[PS.X]! - wa1.x) < 0.3, `A z=${wa1.z.toFixed(2)}, B sees z=${seenByB?.[PS.Z]?.toFixed(2)}`);
+    check('A sees B at its spawn', !!a.row(wb.pid) && Math.abs(a.row(wb.pid)![PS.Z]! - 12.6) < 0.5);
+    check('remote yaw/flashlight flags replicate', !!seenByB && (seenByB[PS.FLAGS]! & 8) !== 0);
+
+    // server-authoritative movement: a teleport is rejected
+    const before = b.row(wa.pid)![PS.Z]!;
+    a.send({ t: 'state', n: 9999, p: [0, 0, -15], yaw: 0, pitch: 0, f: 0 });
+    await sleep(300);
+    const after = b.row(wa.pid)![PS.Z]!;
+    // last state was a sprint ~0.25 s ago, so the speed cap allows at most 5.6 * 0.25 * 1.35 + 0.25 ≈ 2.2 m
+    check('teleport is clamped to the speed limit (+ correction sent)', after > 3 && before - after < 2.6 && a.corrections.length > 0, `z ${before.toFixed(2)} → ${after.toFixed(2)} (asked for -15), corrections=${a.corrections.length}`);
+    wa1.n = 10000;
+
+    // ---------------------------------------------------------------- combat
+    console.log('\n4. Combat (server hitscan)');
+    const meB = msB.players.find((p) => p.id === wb.pid)!;
+    const wb1 = new Walker(b, meB.pos[0], meB.pos[2]);
+    for (let i = 0; i < 2; i++) {
+      b.send({ t: 'fire', id: i + 1, o: [wb1.x, 1.62, wb1.z], d: dirFromYawPitch(Math.PI / 2 - 0.2, 0) });
+      await sleep(120);
+    }
+    await b.wait('shot', (m) => m.by === wb.pid && m.id === 2);
+    check('B fires 2 shots; both clients see them', a.shots.some((s) => s.by === wb.pid) && b.shots.some((s) => s.by === wb.pid));
+
+    const path: [number, number][] = [
+      [0, 7],
+      [0, 1],
+      [0.25, -4],
+      [0.25, -7.2],
+      [0.25, -9.2],
+      [0.5, -13],
+      [1, -15.2],
+    ];
+    const colliders = COMPOUND_V1.colliders;
+    const hits = new Map<number, number>();
+    let fireId = 0;
+    let node = 0;
+    let nonLethal = false;
+    const t0 = Date.now();
+    while (node < path.length && Date.now() - t0 < 60000) {
+      // nearest visible hostile
+      let best: { id: number; x: number; z: number; d: number } | null = null;
+      for (const r of a.snap?.es ?? []) {
+        if (r[ES.STATE] === ENEMY_STATE.DEAD) continue;
+        const d = Math.hypot(r[ES.X]! - wa1.x, r[ES.Z]! - wa1.z);
+        if (d > 22 || d < 0.7) continue;
+        if (segmentBlocked([wa1.x, 1.62, wa1.z], [r[ES.X]!, 1.62, r[ES.Z]!], colliders)) continue;
+        if (!best || d < best.d) best = { id: r[ES.ID]!, x: r[ES.X]!, z: r[ES.Z]!, d };
+      }
+      if (best) {
+        const aimY = (hits.get(best.id) ?? 0) >= 1 ? 1.62 : 1.2; // first hit to the torso, then the head
+        const { yaw, pitch } = yawPitchTo([wa1.x, 1.62, wa1.z], [best.x, aimY, best.z]);
+        wa1.yaw = yaw;
+        wa1.send();
+        a.send({ t: 'fire', id: ++fireId, o: [wa1.x, 1.62, wa1.z], d: dirFromYawPitch(yaw, pitch) });
+        await sleep(100);
+        for (const s of a.shots) if (s.by === wa.pid && s.hit.k === 'enemy' && s.hit.eid !== undefined) hits.set(s.hit.eid, (hits.get(s.hit.eid) ?? 0) + 1);
+        if (!nonLethal && a.shots.some((s) => s.by === wa.pid && s.hit.k === 'enemy' && !s.kill)) nonLethal = true;
+      } else {
+        if (wa1.step(path[node]![0], path[node]![1])) node++;
+        await sleep(50);
+      }
+    }
+    const myKills = a.kills.filter((k) => k.killer === wa.pid && k.victimKind === 'enemy');
+    const deadInB = (b.snap?.es ?? []).filter((r) => r[ES.STATE] === ENEMY_STATE.DEAD).length;
+    check('torso hit damages without killing', nonLethal);
+    check('A killed a hostile (server-validated hitscan)', myKills.length >= 1, `${myKills.length} kill(s), ${fireId} shots fired`);
+    check('B received the same kill events + dead state', b.kills.some((k) => k.killer === wa.pid && k.victimKind === 'enemy') && deadInB >= 1, `${deadInB} dead in B's snapshot`);
+
+    // ---------------------------------------------------------------- rescue
+    console.log('\n5. Hostage rescue & match end');
+    wa1.yaw = Math.PI;
+    wa1.send();
+    a.send({ t: 'interact' });
+    await a.wait('hostage', (m) => m.state === 'securing');
+    check('E near the hostage starts securing', true);
+    const [endA, endB] = await Promise.all([a.wait('match_end', undefined, 15000), b.wait('match_end', undefined, 15000)]);
+    check('match ends in success for both clients', endA.result === 'success' && endB.result === 'success' && endA.matchId === endB.matchId, `winner ${endA.winnerName}`);
+    const sa = endA.standings.find((s) => s.username === 'Viper')!;
+    const sb = endA.standings.find((s) => s.username === 'Ghost')!;
+    check('standings match on both clients', JSON.stringify(endA.standings) === JSON.stringify(endB.standings));
+    check('Viper: kills ≥ 1, rescued hostage, accuracy 0..1', sa.kills >= 1 && sa.rescuedHostage && sa.accuracy > 0 && sa.accuracy <= 1, `K${sa.kills} D${sa.deaths} shots ${sa.shotsHit}/${sa.shotsFired} acc ${sa.accuracy.toFixed(2)}`);
+    check('Ghost: 2 shots recorded', sb.shotsFired === 2, `shots ${sb.shotsFired}`);
+
+    // ---------------------------------------------------------------- persistence
+    console.log('\n6. REST + SQLite persistence');
+    const matches = await getJson<{ matches: { id: number; status: string; winner_name: string; players: { username: string; kills: number; rescued_hostage: boolean }[] }[] }>('/api/matches?status=ended');
+    const m0 = matches.body.matches.find((m) => m.id === msA.matchId);
+    check('GET /api/matches shows the ended match with 2 players', !!m0 && m0.status === 'ended' && m0.players.length === 2 && m0.winner_name === endA.winnerName, `winner ${m0?.winner_name}`);
+    const board = await getJson<{ leaderboard: { username: string; kills: number; hostages_rescued: number; matches_played: number }[] }>('/api/leaderboard');
+    const lb = board.body.leaderboard.find((r) => r.username === 'Viper');
+    check('GET /api/leaderboard reflects the match', !!lb && lb.kills === sa.kills && lb.hostages_rescued === 1 && lb.matches_played === 1, JSON.stringify(lb));
+    const pv = await getJson<{ player: { kills: number; shots_fired: number; matches_played: number; wins: number; hostages_rescued: number }; recent_matches: unknown[] }>('/api/players/Viper');
+    check('GET /api/players/Viper has career totals + match history', pv.body.player.kills === sa.kills && pv.body.player.shots_fired === sa.shotsFired && pv.body.player.matches_played === 1 && pv.body.recent_matches.length === 1, JSON.stringify(pv.body.player));
+    const notFound = await getJson('/api/players/Nobody');
+    check('unknown player → 404', notFound.status === 404);
+
+    // ---------------------------------------------------------------- lobby again + protocol errors
+    console.log('\n7. Return to lobby & protocol checks');
+    const mark = a.log.length;
+    a.send({ t: 'lobby_return' });
+    b.send({ t: 'lobby_return' });
+    await a.wait('lobby_state', (m) => m.status === 'lobby' && a.log.indexOf(m) >= mark);
+    check('room returns to lobby after results', a.lobby?.status === 'lobby' && a.lobby.players.length === 2);
+    const c = new TestClient('Rogue');
+    await c.open();
+    c.send({ t: 'hello', username: 'x' });
+    const bad = await c.wait('error');
+    check('invalid callsign is rejected', bad.code === 'BAD_USERNAME');
+    c.send({ t: 'hello', username: 'Rogue' });
+    await c.wait('welcome');
+    c.send({ t: 'lobby_join', code: 'ZZZZZ' });
+    check('joining an unknown room → ROOM_NOT_FOUND', (await c.wait('error', (m) => m.code === 'ROOM_NOT_FOUND')) !== null);
+    c.ws.send('not json');
+    check('malformed frame → BAD_MESSAGE strike', (await c.wait('error', (m) => m.code === 'BAD_MESSAGE')) !== null);
+    c.close();
+    a.close();
+    b.close();
+    await sleep(300);
+
+    // direct SQLite read after the server has exited
+    stopServer();
+    await sleep(600);
+    const db = new DatabaseSync(DB, { readOnly: true });
+    const count = (sql: string): number => (db.prepare(sql).get() as { n: number }).n;
+    const players = count('SELECT COUNT(*) AS n FROM players');
+    const matchesN = count("SELECT COUNT(*) AS n FROM matches WHERE status = 'ended'");
+    const mp = count('SELECT COUNT(*) AS n FROM match_players');
+    const row = db.prepare('SELECT kills, shots_fired, shots_hit, matches_played, hostages_rescued FROM players WHERE username = ?').get('Viper') as Record<string, number>;
+    db.close();
+    check('SQLite: 3 players, 1 ended match, 2 match_players rows', players === 3 && matchesN === 1 && mp === 2, `players=${players} matches=${matchesN} match_players=${mp}`);
+    check('SQLite: Viper row matches the match result', row.kills === sa.kills && row.shots_fired === sa.shotsFired && row.hostages_rescued === 1, JSON.stringify(row));
+  } catch (err) {
+    failures++;
+    console.error('\n  ✗ test aborted:', err instanceof Error ? err.message : err);
+    if (serverLog) console.error('--- server log ---\n' + serverLog);
+  } finally {
+    stopServer();
+    for (const suffix of ['', '-wal', '-shm']) fs.rmSync(DB + suffix, { force: true });
+  }
+
+  console.log(failures === 0 ? '\nSLICE TEST PASSED\n' : `\nSLICE TEST FAILED (${failures} problem${failures === 1 ? '' : 's'})\n`);
+  process.exit(failures === 0 ? 0 : 1);
+}
+
+void main();

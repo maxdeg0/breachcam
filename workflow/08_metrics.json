@@ -1,0 +1,117 @@
+{
+  "step": "08",
+  "title": "Photoreal Upgrade 2: Matte Rifle, Hostage Pose Fix, Bloom, Motion Blur & Axon Bodycam Lens",
+  "model": "MiniMax-M4",
+  "endpoint": "https://api.minimax.io/anthropic",
+  "exitCode": 0,
+  "elapsedSec": 859.6,
+  "numTurns": 26,
+  "inputTokens": 652600,
+  "outputTokens": 509428,
+  "cacheReadTokens": 52315912,
+  "costUSD": 42.15665600000002,
+  "toolsUsedCount": 25,
+  "toolsUsed": [
+    {
+      "name": "Bash",
+      "target": "grep -n \"applyMetal\\|metalMaps\\|polyMaps\\|surfaceMaps\\|normalScale\\|lb\\.\\|leftHa"
+    },
+    {
+      "name": "Bash",
+      "target": "cat > src/render/post.ts <<'EOF'\n// Bodycam post-processing over the linear HDR "
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nimport re\ndef patch(path, pairs):\n    s=open(path).read()\n    "
+    },
+    {
+      "name": "Bash",
+      "target": "npm run build 2>&1 | tail -1\ncat > /tmp/bc/vis16.py <<'EOF'\nfrom playwright.sync"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/141_wall_rifle.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/142_flash_bloom.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/144_hostage.png"
+    },
+    {
+      "name": "Bash",
+      "target": "cd /tmp/bc && python3 - <<'EOF'\nfrom PIL import Image\nim = Image.open('/tmp/bc/1"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/144_hostage_zoom.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/145_hostiles_zoom.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\ndef patch(path, pairs):\n    s=open(path).read()\n    for a,b in"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/150_hostage_zoom.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/151_hostile_1.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/render/rifle.ts'\ns=open(p).read()\nstart=s.index(\"  if ("
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/161_hostage_zoom.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/160_corridor.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nfrom PIL import Image\nim = Image.open('/tmp/bc/160_corridor.pn"
+    },
+    {
+      "name": "Bash",
+      "target": "cat /tmp/bc/vite.log | tail -15; ls -la /tmp/bc/160_rifle_zoom.png 2>/dev/null"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/160_rifle_zoom.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\ndef patch(path, pairs):\n    s=open(path).read()\n    for a,b in"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/170_pose_test.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nfrom PIL import Image\nim = Image.open('/tmp/bc/170_pose_test.p"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/170_rifle_zoom.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/170_figures_zoom.png"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck > /tmp/bc/v8-typecheck.log 2>&1; echo \"typecheck exit=$?\"; npm"
+    }
+  ],
+  "resultPreview": "The four fixes and the lens pass are in, and all three commands exit 0 on the final tree: `npm run typecheck`, `npm run build`, `npm run test:slice` (33 of 33 checks). A two-browser run confirmed sync is intact (B saw A at the same position, 0 console errors or warnings).\n\n**Rifle** (`src/render/rifle.ts`)\n- The `metal_plate` maps are gone from the rifle; `applyMetal` is removed. The gunmetal is now dark matte anodized (`#1d2026`, metalness 0.55) with a faint procedural micro-grain only.\n- The left arm is one continuous piece: the glove's forearm runs inside an open-ended sleeve, and the cuff is a band around the sleeve mouth. That removes the end cap and the gap at the wrist, and the orange sliver and dark crescent are no longer visible.\n\n**Hostage and hostiles** (`src/render/humanoid.ts`)\n- The hostage's arms were stuck in a T-pose because the bone lookup never matched: GLTFLoader strips the colon from `mixamorig:Hips`, so every bone came back undefined and no posing ran at all. With the lookup fixed, the legs, spine and arms are posed: the hostage sits hunched with wrists together in front of the lap, and the arms go to the knees once freed.\n- The same fix also made the hand-to-weapon aiming work for standing figures. Rifles now sit at shoulder height when aiming and low at the chest otherwise, clear of the torso.\n\n**Lens and post** (`src/render/post.ts`, `src/game/game.ts`)\n- **Bloom**: a thresholded half- and quarter-resolution Gaussian chain inside `BodycamPass`; the muzzle flash shows a clear halo in the test frame.\n- **Turn blur**: `uTurnVel` drives a 6-tap shutter smear (about 1/80 s) from smoothed yaw/pitch rate.\n- **Auto-exposure**: it now lags like a sensor. Sweeping onto something bright leaves the picture briefly over-exposed, then it settles in about 0.4 s; firing gives a small pump.\n- **Fisheye**: barrel strength raised from 0.3 to 0.38.\n- **Compression**: 8×8 macro-blocking in the shadows. My first pass was visibly blocky across mid-tones, so I cut it to roughly a third and limited it to darker areas.\n- **Chest sway**: breathing quickens after sprinting, with slow irregular postural sway. Shots now follow the swayed camera, so they land on the crosshair.\n\nTwo things I could not judge from stills: motion at about 1.5 fps software rendering, so the turn blur and exposure pumping are verified as working but not as feeling right; and the hostile rifle hold was only seen at 3–5 m, not close enough to rule out minor clipping at the shoulder."
+}

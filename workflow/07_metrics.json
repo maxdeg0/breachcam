@@ -1,0 +1,129 @@
+{
+  "step": "07",
+  "title": "Photoreal Upgrade 1: CC0 PBR Textures, Rigged Soldier.glb, Poly Haven Props, HDRI & Real-Time Shadows",
+  "model": "MiniMax-M4",
+  "endpoint": "https://api.minimax.io/anthropic",
+  "exitCode": 0,
+  "elapsedSec": 952.4,
+  "numTurns": 29,
+  "inputTokens": 588567,
+  "outputTokens": 468898,
+  "cacheReadTokens": 42132652,
+  "costUSD": 35.731611,
+  "toolsUsedCount": 28,
+  "toolsUsed": [
+    {
+      "name": "Bash",
+      "target": "ls -la --time-style=+%H:%M:%S src/render src/game | awk '{print $6, $7}' | sort "
+    },
+    {
+      "name": "Write",
+      "target": "/workspace/bodycam_fps/scripts/fetch-assets.mjs"
+    },
+    {
+      "name": "Bash",
+      "target": "timeout 120 node scripts/fetch-assets.mjs --list 2>&1 | tail -30"
+    },
+    {
+      "name": "Bash",
+      "target": "timeout 280 node scripts/fetch-assets.mjs 2>&1 | tail -12; echo \"exit=${PIPESTAT"
+    },
+    {
+      "name": "Bash",
+      "target": "ls public/assets/textures/*/ | head -40; cat > /tmp/bc/inspect.mjs <<'EOF'\nimpor"
+    },
+    {
+      "name": "Bash",
+      "target": "head -c 700 node_modules/three/examples/jsm/loaders/RGBELoader.js; echo; echo \"-"
+    },
+    {
+      "name": "Write",
+      "target": "/workspace/bodycam_fps/src/render/assets.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/render/textures.ts'\ns=open(p).read()\ndef rep(a,b):\n    "
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/render/level.ts'\ns=open(p).read()\ndef rep(a,b):\n    glo"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/render/level.ts'\ns=open(p).read()\na=\"\"\"        mesh.mat"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/render/humanoid.ts'\ns=open(p).read()\na=\"\"\"    const gri"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/tex_montage.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nimport re\ndef patch(path, pairs):\n    s=open(path).read()\n    "
+    },
+    {
+      "name": "Bash",
+      "target": "npm run build > /tmp/bc/v6-build.log 2>&1; echo \"build exit=$?\"; tail -3 /tmp/bc"
+    },
+    {
+      "name": "Bash",
+      "target": "(BREACHCAM_DB=/tmp/bc/vis.db PORT=3001 ENEMY_DAMAGE_SCALE=0 node dist/server/ser"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/110_corridor.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/111_B_sees_operator.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/113_living_room.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/114_warehouse.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/112_living_door.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\ndef patch(path, pairs):\n    s=open(path).read()\n    for a,b in"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"private updateBeamFx\" src/game/game.ts; sed -n '/private updateBeamFx/,"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/game/game.ts'\ns=open(p).read()\na=\"\"\"    for (const sp o"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/120_corridor.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/121_B_sees_operator.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/122_hostage.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/game/game.ts'\ns=open(p).read()\na=\"\"\"      sp.material.o"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/130_corridor_haze.png"
+    }
+  ],
+  "resultPreview": "The real-asset upgrade is in and verified: `npm run typecheck`, `npm run build` and `npm run test:slice` all exit 0 (33 of 33 checks). `public/assets` is 24 MB across 51 files, Vite copies it to `dist/client/assets`, and Express serves the textures, HDRI and models with 200. Headless Chrome loads everything with no console errors.\n\n`shared/map.ts` and the server are untouched; every real model is fitted inside an existing collision box.\n\n**Assets** (`scripts/fetch-assets.mjs`, re-runnable, idempotent)\n- Six Poly Haven 1k PBR sets (`diff`, `nor_gl`, `arm`), the `abandoned_tiled_room` 1k HDRI, and the six 1k glTF props.\n- `Soldier.glb` from the three.js repo.\n\n**Wiring**\n- **Textures** (`textures.ts`): real sets swap onto the level materials when they arrive; the procedural maps stay until then, so the first frame is never black.\n- **HDRI** (`game.ts`, `assets.ts`): loaded through PMREM into `scene.environment` at intensity 0.3 (0.55 for the rifle scene).\n- **Characters** (`humanoid.ts`): a skinned clone of the Soldier with Idle/Walk/Run blended by speed, hands aimed onto the weapon, and a seated pose for the hostage. Hostiles are tinted near-black. The procedural figure stands in until the GLB loads.\n- **Props** (`level.ts`): armchairs, barrels, shelves, cardboard boxes, ammo boxes and caged lamps replace the box stand-ins as each model loads.\n- **Shadows and tone mapping** (`game.ts`, `post.ts`): the weapon light casts 1024² shadows with the bias you specified, level and character meshes cast and receive, and the bodycam pass now uses three's ACES filmic tone mapping.\n- **Rifle** (`rifle.ts`): `metal_plate` normal, roughness, metalness and AO are applied to the gunmetal.\n- **Haze** (`beam.ts`, `game.ts`): brighter cones plus camera-facing haze billboards along the beam, and larger dust motes.\n\n**Deviations from your spec**\n- `THREE.PCFSoftShadowMap` was removed in three r186 (this is r188); it now falls back to `PCFShadowMap` with a console warning, so I set `PCFShadowMap` directly.\n- `RGBELoader` is deprecated since r180 and prints a warning; I used `HDRLoader`, which it now extends.\n- `Soldier.glb` is the three.js example character from Adobe Mixamo, not CC0. It is free to use in projects under Mixamo's terms, but it is not CC0 like the Poly Haven assets.\n- `metal_plate` is a diamond tread plate. On the rifle I used only its normal and ARM maps at low strength and left the dark albedo, since the scanned one is rusty green.\n- The scanned `dirty_tiles` set is dark red-brown and `black_painted_planks` is near black, so I lift their albedo (1.8× and 2.4–2.6×) to keep them readable under the weapon light.\n\n**Not verified**\n- **Motion**: software rendering ran at about 1.5 fps, so the walk/run blending, arm aiming, shadows and haze were only judged in stills, not on a real GPU.\n- **Haze strength**: it shows as a faint glow down the corridor; whether it is \"clearly visible\" enough is a taste call I could not settle from stills.\n- **Hostage pose**: it looked right in one still from the warehouse.\n- **Other lights**: only the weapon light casts shadows; the ceiling and accent lamps do not."
+}

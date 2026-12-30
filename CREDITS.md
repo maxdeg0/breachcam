@@ -1,0 +1,92 @@
+# BREACHCAM — Third-party asset credits
+
+All third-party assets live under `public/assets/` and are fetched by `scripts/fetch-assets.mjs`.
+The game code itself (procedural geometry, shaders, audio synthesis) is original to this project.
+
+## Poly Haven — CC0 1.0 (public domain)
+
+License: <https://polyhaven.com/license> (CC0). 1k variants, downloaded from `https://api.polyhaven.com/files/<slug>`.
+
+### PBR texture sets (`public/assets/textures/<slug>/`)
+
+| Slug | Title | Author(s) | Used for |
+|---|---|---|---|
+| `dirty_tiles` | Dirty Tiles | Matterfield, Jenelle van Heerden | corridor / bathroom tile |
+| `grey_plaster_02` | Grey Plaster 02 | Rob Tuytel | walls and ceilings |
+| `concrete_floor_01` | Concrete Floor 01 | Rob Tuytel | warehouse and utility floors |
+| `container_side` | Container Side | Dimitrios Savva | corrugated warehouse metal |
+| `black_painted_planks` | Black Painted Planks | Dimitrios Savva | doors, frames, crates, floors |
+| `metal_plate` | Metal Plate | Rob Tuytel | industrial metal |
+
+### HDRI (`public/assets/hdri/`)
+
+| Slug | Title | Author(s) |
+|---|---|---|
+| `abandoned_tiled_room` | Abandoned Tiled Room | Sergej Majboroda |
+
+### 3D models (`public/assets/models/<slug>/`, 1k glTF)
+
+| Slug | Title | Author(s) |
+|---|---|---|
+| `ArmChair_01` | Arm Chair 01 | Kirill Sannikov |
+| `Barrel_01` | Barrel_01 | Jorge Camacho |
+| `cardboard_box_01` | Cardboard Box 01 | Rahul Chaudhary |
+| `ammo_box` | Ammo Box | DanKit |
+| `Shelf_01` | Shelf 01 | Gabriel Radić |
+| `caged_hanging_light` | Caged Hanging Light | Ulan Cabanilla |
+
+## Three.js examples — Soldier.glb
+
+- File: `public/assets/models/Soldier.glb`
+- Source: <https://raw.githubusercontent.com/mrdoob/three.js/dev/examples/models/gltf/Soldier.glb> (three.js examples, `examples/models/gltf/Soldier.glb`)
+- Origin: an Adobe Mixamo character ("Vanguard", materials `VanguardBodyMat` / `Vanguard_VisorMat`), as distributed with the three.js examples. The file carries no embedded licence text; Mixamo characters are free to use in projects under Adobe's Mixamo terms, but this is **not** a CC0 asset.
+
+## Poly Pizza — CC-BY 3.0
+
+License: <https://creativecommons.org/licenses/by/3.0/>. These two models are used in modified form: materials are
+replaced at runtime (dark anodized gunmetal, matte jacket / glove / skin), the flip-up iron sights are hidden, a
+holographic sight is added, and the arms are re-posed.
+
+- **"Scar-H"** by **Kristian M** — <https://poly.pizza/m/9A4jh0k82NZ>
+  - File: `public/assets/models/scar_h.glb` (source: `https://static.poly.pizza/80634683-67f8-40f2-ad86-0db9fcf5f0f4.glb`)
+- **"Rigged Fps Arms"** by **J-Toastie** — <https://poly.pizza/m/XdHWM8uSAO>
+  - File: `public/assets/models/fps_arms.glb` (source: `https://static.poly.pizza/39b81775-34e9-4894-ba1c-4870f71880c5.glb`)
+
+## Tripo 3D — AI-generated PBR models
+
+Generated with the [Tripo 3D](https://www.tripo3d.ai) OpenAPI by `scripts/generate-tripo-assets.mjs` (model version
+`v3.0-20250812`, PBR + detailed textures). Embedded textures are downscaled to 1024 px by
+`scripts/optimize-tripo-glbs.py`. Task IDs, prompts and credit spend are recorded in `workflow/tripo_spend.json`.
+All files live in `public/assets/models/tripo/`.
+
+### Characters (text-to-model, then rigged as bipeds)
+
+| File | Role in game |
+|---|---|
+| `enemy_tactical.glb` | hostile soldiers |
+| `operator_swat.glb` | friendly SWAT operators |
+| `hostage_civilian.glb` | the hostage |
+
+### Props (text-to-model)
+
+| File | Used for |
+|---|---|
+| `shipping_container.glb` | hero shipping containers in the warehouse |
+| `metal_warehouse_shelf.glb` | steel storage racks |
+| `wooden_pallet.glb` | pallet stacks |
+| `cardboard_box_stack.glb` | carton stacks |
+| `wooden_ammo_crate.glb` | military supply crates |
+| `oil_drum_barrel.glb` | oil drums |
+| `forklift.glb` | forklift |
+| `pallet_jack.glb` | pallet jack |
+| `concrete_barrier.glb` | concrete barrier |
+| `plastic_tote_crates.glb` | plastic tote bins |
+| `generator_unit.glb` | generator |
+| `work_table_clutter.glb` | workbench |
+| `sandbag_wall.glb` | sandbag barricade |
+| `tactical_sofa.glb` | living-room sofa |
+| `office_desk_monitor.glb` | desks with monitor |
+
+## Software
+
+- [three.js](https://threejs.org/) (MIT), [Express](https://expressjs.com/) (MIT), [ws](https://github.com/websockets/ws) (MIT).

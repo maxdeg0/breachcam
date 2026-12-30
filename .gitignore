@@ -1,0 +1,35 @@
+# Dependencies and builds
+node_modules/
+dist/
+build/
+dist-server/
+
+# Local databases
+data/
+*.db
+*.db-*
+*.sqlite
+*.sqlite3
+*.sqlite-*
+
+# Secrets and local runtime
+.env*
+!.env.example
+*.pem
+*.key
+.runtime/
+
+# Generated media and captures
+recordings/*.mp4
+*.mp4
+*.webm
+*.mov
+final/
+shots/
+
+# Caches and logs
+.cache/
+__pycache__/
+*.pyc
+*.log
+.DS_Store

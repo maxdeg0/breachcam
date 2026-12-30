@@ -1,0 +1,177 @@
+// BREACHCAM client entry: wires lobby ↔ network ↔ game and owns the top-level UI flow.
+import './styles.css';
+import type { ServerMsg } from '../shared/protocol';
+import { GameAudio } from './audio/audio';
+import { Input } from './core/input';
+import { TouchControls } from './core/touch';
+import { Game } from './game/game';
+import { NetClient } from './net/net';
+import { fetchPlayer } from './ui/api';
+import { Hud } from './ui/hud';
+import { Lobby } from './ui/lobby';
+
+const params = new URLSearchParams(location.search);
+const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) as T;
+const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+const canvas = $<HTMLCanvasElement>('view');
+const net = new NetClient(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+const input = new Input(canvas, params.get('nolock') === '1');
+const audio = new GameAudio();
+const hud = new Hud($('hud'));
+const lobby = new Lobby($('lobby'), net);
+const resultsEl = $('results');
+const pauseEl = $('pause');
+const game = new Game(canvas, net, input, audio, hud);
+const touch = input.isTouch ? new TouchControls(input) : null;
+if (touch) {
+  touch.enableDetection();
+  touch.onStart = () => audio.resume();
+}
+
+// Optional URL automation: ?callsign=NAME&room=CODE&autodeploy=1 jumps straight into a room.
+const autoName = params.get('callsign');
+const autoRoom = params.get('room')?.trim().toUpperCase() || null;
+let wantAuto = params.get('autodeploy') === '1';
+let autoJoinPending = autoRoom !== null;
+let autoCreatePending = false;
+
+lobby.onGesture = () => audio.resume();
+lobby.onConnect = (name) => net.connect(name);
+document.addEventListener('pointerdown', () => audio.resume());
+document.addEventListener('keydown', () => audio.resume());
+
+net.onStatus = (s) => {
+  lobby.setStatus(s);
+  if (s === 'offline') {
+    touch?.setRunning(false);
+    lobby.clearRoom();
+    lobby.show(true);
+    hud.show(false);
+    resultsEl.classList.add('hidden');
+    pauseEl.classList.add('hidden');
+    game.toLobby();
+  }
+};
+
+net.on('welcome', (m) => {
+  lobby.setCallsign(m.username);
+  localStorage.setItem('breachcam.callsign', m.username);
+  lobby.setProfile(m.username, m.stats);
+  void lobby.refreshBoard();
+  if (autoJoinPending && autoRoom) net.send({ t: 'lobby_join', code: autoRoom });
+  else if (wantAuto) net.send({ t: 'lobby_quickjoin' });
+});
+
+net.on('error', (m) => {
+  lobby.setError(m.message);
+  if (m.code === 'ROOM_NOT_FOUND' && autoJoinPending && autoRoom) {
+    // the requested room does not exist yet: create it with exactly that code
+    autoJoinPending = false;
+    autoCreatePending = true;
+    net.send({ t: 'lobby_create', code: autoRoom });
+  }
+});
+
+net.on('lobby_state', (m) => {
+  autoJoinPending = false;
+  autoCreatePending = false;
+  lobby.update(m);
+  game.roomCode = m.code;
+  game.opCount = m.players.length;
+  if (m.status === 'lobby') {
+    resultsEl.classList.add('hidden');
+    hud.show(false);
+    pauseEl.classList.add('hidden');
+    lobby.show(true);
+    game.toLobby();
+  } else if (m.status === 'countdown') {
+    resultsEl.classList.add('hidden');
+    lobby.show(false);
+    hud.show(true);
+    hud.setRoom(m.code, m.players.length);
+    hud.setObjective('LOCATE & SECURE HOSTAGE');
+    game.setCountdown(m.countdown);
+    input.lock();
+  }
+  if (m.status === 'lobby') touch?.setRunning(false);
+  else if (m.status === 'countdown') touch?.setRunning(true);
+  if (wantAuto && m.status === 'lobby') {
+    wantAuto = false;
+    if (m.hostId === net.pid) net.send({ t: 'lobby_start' });
+  }
+});
+
+net.on('lobby_list', (m) => lobby.updateList(m.lobbies));
+
+net.on('match_start', () => {
+  touch?.setRunning(true);
+  resultsEl.classList.add('hidden');
+  lobby.show(false);
+  hud.show(true);
+  input.lock();
+});
+
+net.on('match_end', (m) => {
+  touch?.setRunning(false);
+  game.endMatch(m.result);
+  input.unlock();
+  pauseEl.classList.add('hidden');
+  void showResults(m);
+});
+
+async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>): Promise<void> {
+  const mm = Math.floor(m.duration / 60);
+  const ss = String(m.duration % 60).padStart(2, '0');
+  const rows = m.standings
+    .map(
+      (s) =>
+        `<tr class="${s.username.toLowerCase() === net.username.toLowerCase() ? 'me' : ''}"><td class="name">${esc(s.username.toUpperCase())}${s.rescuedHostage ? ' ✚' : ''}</td><td>${s.kills}</td><td>${s.deaths}</td><td>${s.shotsFired}</td><td>${s.shotsHit}</td><td>${Math.round(s.accuracy * 100)}%</td><td>${s.rescuedHostage ? 'YES' : '—'}</td></tr>`,
+    )
+    .join('');
+  resultsEl.innerHTML = `
+    <div class="res-box">
+      <div class="res-title ${m.result}">${m.result === 'success' ? 'MISSION COMPLETE' : 'MISSION FAILED'}</div>
+      <div class="res-sub">${m.result === 'success' ? `HOSTAGE SECURED · MVP <b>${esc(m.winnerName.toUpperCase())}</b>` : 'HOSTAGES LOST · NO OPERATORS STANDING'} · MATCH ${m.matchId} · ${mm}:${ss}</div>
+      <table><thead><tr><th>OPERATOR</th><th>KILLS</th><th>DEATHS</th><th>SHOTS</th><th>HITS</th><th>ACCURACY</th><th>RESCUE</th></tr></thead><tbody>${rows}</tbody></table>
+      <div class="res-career" id="r-career">LOADING CAREER STATS…</div>
+      <button class="btn primary big" id="r-back">RETURN TO LOBBY</button>
+    </div>`;
+  resultsEl.classList.remove('hidden');
+  $('r-back').addEventListener('click', () => {
+    audio.resume();
+    net.send({ t: 'lobby_return' });
+  });
+  const info = await fetchPlayer(net.username);
+  const el = document.getElementById('r-career');
+  if (el && info) {
+    const p = info.player;
+    el.innerHTML = `CAREER (DB) · KILLS <b>${p.kills}</b> · DEATHS <b>${p.deaths}</b> · SHOTS <b>${p.shots_fired}</b> · ACC <b>${Math.round(p.accuracy * 100)}%</b> · MATCHES <b>${p.matches_played}</b> · WINS <b>${p.wins}</b> · RESCUES <b>${p.hostages_rescued}</b>`;
+  }
+}
+
+input.onLockChange = (locked) => pauseEl.classList.toggle('hidden', input.isTouch || locked || game.mode !== 'match');
+pauseEl.addEventListener('click', () => input.lock());
+canvas.addEventListener('click', () => {
+  if (game.mode === 'match' || game.mode === 'countdown') input.lock();
+});
+
+const saved = localStorage.getItem('breachcam.callsign');
+if (saved && !autoName) lobby.setCallsign(saved);
+
+if (autoName || autoRoom || wantAuto) {
+  const name = autoName && /^[A-Za-z0-9_-]{2,16}$/.test(autoName) ? autoName : `OP${Math.floor(Math.random() * 900 + 100)}`;
+  lobby.setCallsign(name);
+  net.connect(name);
+}
+
+if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby };
+
+let last = performance.now();
+const loop = (now: number): void => {
+  game.frame((now - last) / 1000, now / 1000);
+  input.endFrame();
+  last = now;
+  requestAnimationFrame(loop);
+};
+requestAnimationFrame(loop);

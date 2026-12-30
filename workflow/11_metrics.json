@@ -1,0 +1,81 @@
+{
+  "step": "11",
+  "title": "Tripo 3D Pilot: Tactical Enemy Soldier & Warehouse Shipping Container",
+  "model": "MiniMax-M4",
+  "endpoint": "https://api.minimax.io/anthropic",
+  "exitCode": 0,
+  "elapsedSec": 759.4,
+  "numTurns": 17,
+  "inputTokens": 814935,
+  "outputTokens": 617040,
+  "cacheReadTokens": 82979380,
+  "costUSD": 60.990365000000025,
+  "toolsUsedCount": 16,
+  "toolsUsed": [
+    {
+      "name": "Write",
+      "target": "/workspace/bodycam_fps/scripts/generate-tripo-assets.mjs"
+    },
+    {
+      "name": "Bash",
+      "target": "node -e \"console.log(process.env.TRIPO_API_KEY ? 'TRIPO_API_KEY is set (' + proc"
+    },
+    {
+      "name": "Bash",
+      "target": "node scripts/generate-tripo-assets.mjs --pilot > /tmp/bc/tripo-pilot.log 2>&1; e"
+    },
+    {
+      "name": "Bash",
+      "target": "sleep 45; cat /tmp/bc/tripo-pilot.log 2>/dev/null | tail -8; ls -la public/asset"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='scripts/generate-tripo-assets.mjs'\ns=open(p).read()\na=\"\"\"  "
+    },
+    {
+      "name": "Bash",
+      "target": "node /tmp/bc/inspect2.mjs public/assets/models/tripo/enemy_tactical.glb 2>&1 | c"
+    },
+    {
+      "name": "Bash",
+      "target": "node -e \"\nconst fs=require('fs');const b=fs.readFileSync('public/assets/models/t"
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n '1,45p' src/render/humanoid.ts; echo \"=== attach/update ===\"; grep -n \"at"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\ndef patch(path, pairs):\n    s=open(path).read()\n    for a,b in"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"export function makeMaterials\" src/render/level.ts; awk '/export functi"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\ndef patch(path, pairs):\n    s=open(path).read()\n    for a,b in"
+    },
+    {
+      "name": "Bash",
+      "target": "(timeout -k 2 150 npm run test:slice > /tmp/bc/v12-slice.log 2>&1; echo \"test:sl"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/260_tripo_enemy_pose.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/261_warehouse_door.png"
+    },
+    {
+      "name": "Read",
+      "target": "/tmp/bc/262_warehouse_inside.png"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nimport json\nd = json.load(open('workflow/tripo_spend.json'))\np"
+    }
+  ],
+  "resultPreview": "Both pilot assets are generated, integrated and verified. `npm run typecheck`, `npm run build` and `npm run test:slice` all exit 0 (33 of 33 checks), and the headless runs load with no console errors.\n\n## Credits spent (from `workflow/tripo_spend.json`)\n\n| | Credits |\n|---|---|\n| Starting balance | 1000 |\n| `enemy_tactical` | 55 (30 generation + 25 rigging, riggable) |\n| `shipping_container` | 30 |\n| Ending balance | 915 |\n| Total spent | 85 |\n\nBoth used model version `v3.0-20250812` (no fallback needed). The key was read only from the environment for the `Authorization` header; it is absent from the run log and the spend file.\n\n## What was built\n\n- **`scripts/generate-tripo-assets.mjs`**: balance check before and after each asset, one generation attempt per asset, 4 s polling, and a one-time fallback to `v2.5-20250123` if the version string is rejected. `--pilot` skips GLBs that already exist unless `--force`; `--batch` is wired but its list is empty for now.\n- **Enemy soldier** (15,669 tris, rigged biped with 41 joints): hostiles now use it, scaled to 1.78 m, feet on the ground and turned to face forward. Operators and the seated hostage still use `Soldier.glb`. The rig ships without clips, so the walk (feet and knees) and the hands on the weapon are driven procedurally.\n- **Shipping container** (8,504 tris): one per big warehouse crate, replacing the box container meshes. Collision in `shared/map.ts` is unchanged.\n- **`CREDITS.md`**: has a Tripo 3D section for both models.\n\nIn the stills the enemy reads as a masked soldier in dark gear holding the rifle at chest height, facing the player and grounded.\n\n## Things you should know\n\n- **Asset footprint**: `public/assets` grew from 25 MB to 57 MB, because the two GLBs are about 15 MB and 18.6 MB with full-resolution embedded textures. That is over the 45 MB budget from Step 07; downscaling their textures would bring it back down.\n- **Container size**: each container is stretched to fit the existing 1–1.4 m crate collision boxes, so they read as squat container sections, not full 20 ft containers. Real-size containers would need collider changes, which you ruled out for this step.\n- **Un-rigged fallback**: I moved `enemy_tactical_static.glb` (14.9 MB) out of `public/` to `.cache/tripo/`, since only the rigged model is served. The script now saves it there, and the path in the spend file was updated to match.\n- **Motion**: stills only, so the procedural walk on the new rig is not verified in motion.\n- **Spend file location**: `workflow/tripo_spend.json` is written into the existing `workflow/` directory, as you specified."
+}
