@@ -1,6 +1,8 @@
 // Authoritative WebSocket protocol (JSON text frames: { "t": "<type>", ...fields }).
 import { isFiniteVec, type Vec3 } from './math.js';
 import { ROOM_CODE_LEN, USERNAME_RE } from './constants.js';
+import type { MissionStart, MissionEnd, MissionState, MissionReason } from './missions.js';
+export type { MissionStart, MissionEnd, MissionState, MissionReason };
 
 export type RoomStatus = 'lobby' | 'countdown' | 'live' | 'ended';
 export type HostageState = 'held' | 'securing' | 'rescued';
@@ -32,6 +34,8 @@ export interface LobbyInfo {
   player_count: number;
   max_players: number;
   host_name: string;
+  /** Campaign mission id when the room was opened for one. */
+  mission?: string;
 }
 
 export interface Standing {
@@ -54,6 +58,7 @@ export type ClientMsg =
   | { t: 'lobby_start' }
   | { t: 'lobby_ready'; ready: boolean }
   | { t: 'lobby_setmap'; map: string }
+  | { t: 'campaign_start'; mission: string }
   | { t: 'lobby_list' }
   | { t: 'state'; n: number; p: Vec3; yaw: number; pitch: number; f: number }
   | { t: 'fire'; id: number; o: Vec3; d: Vec3 }
@@ -66,7 +71,7 @@ export type ClientMsg =
 export type ServerMsg =
   | { t: 'welcome'; pid: number; username: string; stats: PlayerStats; cfg: { tick: number; snap: number; maxPlayers: number }; serverTime: number }
   | { t: 'error'; code: string; message: string }
-  | { t: 'lobby_state'; code: string; hostId: number; status: RoomStatus; map: string; countdown: number; players: LobbyPlayer[] }
+  | { t: 'lobby_state'; code: string; hostId: number; status: RoomStatus; map: string; countdown: number; players: LobbyPlayer[]; mission?: string | null }
   | { t: 'lobby_list'; lobbies: LobbyInfo[] }
   | { t: 'lobby_left' }
   | {
@@ -78,7 +83,11 @@ export type ServerMsg =
       enemies: { id: number; pos: Vec3; yaw: number }[];
       hostage: { pos: Vec3; yaw: number };
       serverTime: number;
+      /** Present in campaign matches. */
+      mission?: MissionStart;
     }
+  | { t: 'mission'; state: MissionState }
+  | { t: 'pickup'; id: number; by: number; hp: number }
   | { t: 'snapshot'; n: number; ts: number; ps: number[][]; es: number[][]; h: number[]; me: { hp: number; ammo: number; reserve: number; reload: number } }
   | { t: 'shot'; by: number; id: number; o: Vec3; d: Vec3; hit: { k: 'none' | 'world' | 'enemy'; p?: Vec3; eid?: number }; kill: boolean }
   | { t: 'enemy_shot'; eid: number; o: Vec3; d: Vec3; hit: number | null }
@@ -86,7 +95,7 @@ export type ServerMsg =
   | { t: 'kill'; killer: number; victim: number; victimKind: 'enemy' | 'player'; headshot: boolean }
   | { t: 'player_event'; id: number; ev: 'down' | 'respawn' | 'joined' | 'left'; pos?: Vec3 }
   | { t: 'hostage'; state: HostageState; progress: number; by: number | null }
-  | { t: 'match_end'; matchId: number; result: 'success' | 'failed'; winnerName: string; duration: number; standings: Standing[] }
+  | { t: 'match_end'; matchId: number; result: 'success' | 'failed'; winnerName: string; duration: number; standings: Standing[]; mission?: MissionEnd }
   | { t: 'correct'; p: Vec3; yaw: number }
   | { t: 'pong'; ts: number; serverTime: number };
 
@@ -114,6 +123,8 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
       return { t: 'lobby_quickjoin', ...(typeof m.map === 'string' ? { map: m.map } : {}) };
     case 'lobby_setmap':
       return typeof m.map === 'string' ? { t: 'lobby_setmap', map: m.map } : null;
+    case 'campaign_start':
+      return typeof m.mission === 'string' && m.mission.length <= 40 ? { t: 'campaign_start', mission: m.mission } : null;
     case 'lobby_leave':
     case 'lobby_start':
     case 'lobby_list':

@@ -48,6 +48,7 @@ function makePlayer(row: PlayerRow): PlayerState {
     shotsFired: 0,
     shotsHit: 0,
     rescued: false,
+    damageTaken: 0,
   };
 }
 
@@ -62,6 +63,8 @@ const ERRORS: Record<string, string> = {
   ROOM_NOT_FOUND: 'No room with that code.',
   ROOM_FULL: 'That room is full.',
   ROOM_LOCKED: 'That match is already in progress.',
+  BAD_MISSION: 'Unknown mission.',
+  MISSION_LOCKED: 'Complete the previous mission to unlock this one.',
 };
 
 export class WsServer {
@@ -200,6 +203,11 @@ export class WsServer {
         break;
       case 'lobby_setmap': {
         const err = this.lobbies.setMap(p, m.map);
+        if (err) this.error(c, err);
+        break;
+      }
+      case 'campaign_start': {
+        const err = this.lobbies.startMission(p, m.mission);
         if (err) this.error(c, err);
         break;
       }

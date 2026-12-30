@@ -3,7 +3,7 @@
 import type { GameAudio } from '../audio/audio';
 
 const CONTROL = 'button, a[href], .btn, .room, summary, [role="button"], input[type="checkbox"]';
-const MENU = '#lobby, #results, #pause, #settings, #credits, #touch-start';
+const MENU = '#lobby, #campaign, #results, #pause, #settings, #credits, #touch-start';
 const HOVER_GAP_MS = 90;
 const SAME_ELEMENT_GAP_MS = 450;
 const CLICK_GAP_MS = 40;

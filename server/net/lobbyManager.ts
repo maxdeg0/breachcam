@@ -1,8 +1,10 @@
 // Lobbies (rooms) and the match lifecycle: lobby → countdown → live → ended → lobby.
 import { COUNTDOWN_MS, RESULTS_HOLD_MS, ROOM_CODE_ALPHABET, ROOM_CODE_LEN } from '../../shared/constants.js';
 import { DEFAULT_MAP, isMapId, MAPS, type MapDef } from '../../shared/map.js';
+import { getMission, isUnlocked, type MissionDef } from '../../shared/missions.js';
 import type { LobbyInfo, LobbyPlayer, RoomStatus, ServerMsg } from '../../shared/protocol.js';
 import { CONFIG } from '../config.js';
+import type { ProgressRepo } from '../db/progressRepo.js';
 import type { Repo } from '../db/repo.js';
 import { MatchSession, type PlayerState, type SendFn } from '../sim/matchSession.js';
 
@@ -17,6 +19,8 @@ export interface Room {
   lastCountdown: number;
   endedAt: number;
   returned: Set<number>;
+  /** Campaign mission this room was opened for (null for ordinary rooms). */
+  mission: MissionDef | null;
 }
 
 export type JoinError = 'ROOM_NOT_FOUND' | 'ROOM_FULL' | 'ROOM_LOCKED';
@@ -27,6 +31,7 @@ export class LobbyManager {
   constructor(
     private readonly repo: Repo,
     private readonly send: SendFn,
+    private readonly progress: ProgressRepo,
   ) {}
 
   private newCode(): string {
@@ -42,7 +47,7 @@ export class LobbyManager {
   }
 
   /** `code` lets a client ask for a specific room code (used by ?room=CODE links); ignored if taken. */
-  create(host: PlayerState, mapName?: string, code?: string): Room {
+  create(host: PlayerState, mapName?: string, code?: string, mission: MissionDef | null = null): Room {
     const map = (isMapId(mapName) ? MAPS[mapName] : MAPS[DEFAULT_MAP])!;
     const room: Room = {
       code: code && !this.rooms.has(code) ? code : this.newCode(),
@@ -55,6 +60,7 @@ export class LobbyManager {
       lastCountdown: 0,
       endedAt: 0,
       returned: new Set(),
+      mission,
     };
     host.roomCode = room.code;
     this.rooms.set(room.code, room);
@@ -78,7 +84,7 @@ export class LobbyManager {
     const want = isMapId(mapName) ? mapName : null;
     let fallback: Room | null = null;
     for (const room of this.rooms.values()) {
-      if (room.status !== 'lobby' || room.players.size >= CONFIG.maxPlayers) continue;
+      if (room.status !== 'lobby' || room.players.size >= CONFIG.maxPlayers || room.mission) continue; // campaign rooms are solo
       if (want === null || room.map.name === want) {
         this.join(p, room.code);
         return room;
@@ -92,12 +98,29 @@ export class LobbyManager {
     return this.create(p, want ?? undefined);
   }
 
+  /**
+   * Campaign entry: open a fresh room (its code is unique, so solo operators never collide) on the
+   * mission's map and go straight into the countdown. The mission has to be unlocked for this operator.
+   */
+  startMission(p: PlayerState, missionId: string): 'BAD_MISSION' | 'MISSION_LOCKED' | 'ROOM_LOCKED' | null {
+    const def = getMission(missionId);
+    if (!def) return 'BAD_MISSION';
+    if (!isUnlocked(def.id, this.progress.completed(p.id))) return 'MISSION_LOCKED';
+    const current = this.roomOf(p);
+    if (current && (current.status === 'live' || current.status === 'countdown')) return 'ROOM_LOCKED';
+    this.leave(p);
+    const room = this.create(p, def.mapId, undefined, def);
+    const started = this.start(p);
+    return started === 'ROOM_LOCKED' ? started : null;
+  }
+
   /** Host changes the room's map while it is still in the lobby. */
   setMap(p: PlayerState, mapName: string): 'NOT_IN_ROOM' | 'NOT_HOST' | 'ROOM_LOCKED' | 'BAD_MAP' | null {
     const room = this.roomOf(p);
     if (!room) return 'NOT_IN_ROOM';
     if (room.hostId !== p.id) return 'NOT_HOST';
     if (room.status !== 'lobby') return 'ROOM_LOCKED';
+    if (room.mission) return 'ROOM_LOCKED'; // a campaign room is pinned to its mission's map
     if (!isMapId(mapName)) return 'BAD_MAP';
     room.map = MAPS[mapName]!;
     this.broadcastState(room);
@@ -157,6 +180,7 @@ export class LobbyManager {
     if (!everyone && Date.now() - room.endedAt < RESULTS_HOLD_MS) return;
     room.session = null;
     room.status = 'lobby';
+    room.mission = null;
     room.returned.clear();
     for (const p of room.players.values()) {
       p.ready = false;
@@ -187,7 +211,7 @@ export class LobbyManager {
   private startMatch(room: Room, now: number): void {
     const roster = [...room.players.values()];
     const matchId = this.repo.startMatch(room.code, room.map.name, roster.map((p) => p.id));
-    room.session = new MatchSession(matchId, room.map, this.repo, this.send, now, roster);
+    room.session = new MatchSession(matchId, room.map, this.repo, this.send, now, roster, room.mission, this.progress);
     room.status = 'live';
     this.broadcastState(room);
     const s = room.session;
@@ -200,6 +224,7 @@ export class LobbyManager {
       enemies: s.enemies.map((e) => ({ id: e.id, pos: [e.x, e.y, e.z] as [number, number, number], yaw: e.yaw })),
       hostage: { pos: [room.map.hostage.pos[0], room.map.hostage.pos[1], room.map.hostage.pos[2]] as [number, number, number], yaw: room.map.hostage.yaw },
       serverTime: now,
+      ...(s.missionStart() ? { mission: s.missionStart()! } : {}),
     });
   }
 
@@ -211,6 +236,7 @@ export class LobbyManager {
       player_count: r.players.size,
       max_players: CONFIG.maxPlayers,
       host_name: r.players.get(r.hostId)?.username ?? '',
+      ...(r.mission ? { mission: r.mission.id } : {}),
     }));
   }
 
@@ -230,6 +256,7 @@ export class LobbyManager {
       map: room.map.name,
       countdown: room.status === 'countdown' ? Math.max(0, Math.ceil((room.countdownEndsAt - Date.now()) / 1000)) : 0,
       players,
+      mission: room.mission ? room.mission.id : null,
     };
     for (const p of room.players.values()) this.send(p.id, msg);
   }

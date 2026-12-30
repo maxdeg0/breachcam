@@ -1,7 +1,6 @@
 // One running match: authoritative player/enemy/hostage state, tick + snapshot loops,
 // hit resolution and DB persistence. Owned by a lobby room.
 import {
-  ENEMY,
   ENEMY_STATE as S,
   F_CROUCH,
   F_DEAD,
@@ -16,10 +15,13 @@ import {
 import { HIT_HEAD, HIT_TORSO, groundAt, raycastBoxes, rayHumanoid, resolveCircle, segmentBlocked, STEP_H } from '../../shared/collision.js';
 import type { MapDef } from '../../shared/map.js';
 import { clamp, dist2D, wrapAngle, type Vec3 } from '../../shared/math.js';
+import { DEFAULT_TUNING, missionRank, type AiTuning, type MissionDef, type MissionEnd, type MissionPlayerEnd, type MissionStart } from '../../shared/missions.js';
 import { HOSTAGE_CODE, type ClientMsg, type HostageState, type ServerMsg, type Standing } from '../../shared/protocol.js';
 import { CONFIG } from '../config.js';
+import type { ProgressRepo } from '../db/progressRepo.js';
 import type { FinalRow, Repo } from '../db/repo.js';
-import { alertEnemy, tickEnemy } from './enemyAI.js';
+import { alertEnemy, hearNoise, makeEnemy, tickEnemy } from './enemyAI.js';
+import { advanceStage, createMissionRuntime, missionPosts, missionState, tickMission, type MissionRuntime } from './missionDirector.js';
 import { Nav } from './nav.js';
 
 export interface PlayerState {
@@ -51,6 +53,8 @@ export interface PlayerState {
   shotsFired: number;
   shotsHit: number;
   rescued: boolean;
+  /** Damage taken in the current match (drives the mission rank). */
+  damageTaken: number;
 }
 
 export interface Enemy {
@@ -76,6 +80,30 @@ export interface Enemy {
   nextShotAt: number;
   burstLeft: number;
   alertUntil: number;
+  // --- smarter AI (see enemyAI.ts)
+  /** Rounds left in the magazine. */
+  mag: number;
+  reloadUntil: number;
+  /** BEHAVIOR.* in enemyAI.ts: 0 none, 1 cover, 2 peek, 3 reposition. */
+  behavior: number;
+  behaviorUntil: number;
+  hasCover: boolean;
+  coverX: number;
+  coverY: number;
+  coverZ: number;
+  hasPeek: boolean;
+  peekX: number;
+  peekY: number;
+  peekZ: number;
+  peekBursts: number;
+  peekMisses: number;
+  coverCycles: number;
+  spotBursts: number;
+  heardAt: number;
+  coverRollAt: number;
+  stuckSince: number;
+  stuckX: number;
+  stuckZ: number;
 }
 
 export type SendFn = (playerId: number, msg: ServerMsg) => void;
@@ -86,8 +114,12 @@ export class MatchSession {
   readonly players = new Map<number, PlayerState>();
   readonly enemies: Enemy[] = [];
   readonly nav: Nav;
-  readonly hostage: { state: HostageState; by: number | null; progress: number; x: number; y: number; z: number };
+  readonly hostage: { state: HostageState; by: number | null; progress: number; x: number; y: number; z: number; yaw: number };
   readonly tickMs = 1000 / CONFIG.tickRate;
+  /** Hostile tuning for this match: the mission's, or the legacy slice defaults. */
+  readonly ai: AiTuning;
+  /** Campaign mission runtime (null in ordinary matches). */
+  readonly mission: MissionRuntime | null;
   phase: 'live' | 'outro' | 'done' = 'live';
   result: 'success' | 'failed' | null = null;
   private outroEndsAt = 0;
@@ -98,10 +130,14 @@ export class MatchSession {
     readonly map: MapDef,
     private readonly repo: Repo,
     private readonly send: SendFn,
-    private readonly startedAt: number,
+    readonly startedAt: number,
     roster: PlayerState[],
+    mission: MissionDef | null = null,
+    private readonly progress: ProgressRepo | null = null,
   ) {
     this.nav = new Nav(map);
+    this.ai = mission ? mission.tuning : DEFAULT_TUNING;
+    this.mission = mission ? createMissionRuntime(mission, 0) : null;
     let i = 0;
     for (const p of roster) {
       const sp = map.spawns[i % map.spawns.length]!;
@@ -129,39 +165,19 @@ export class MatchSession {
         shotsFired: 0,
         shotsHit: 0,
         rescued: false,
+        damageTaken: 0,
       });
       this.players.set(p.id, p);
       i++;
     }
-    const count = Math.min(map.enemies.length, 3 + roster.length);
-    for (let e = 0; e < count; e++) {
-      const def = map.enemies[e]!;
-      this.enemies.push({
-        id: e + 1,
-        x: def.pos[0],
-        y: def.pos[1],
-        z: def.pos[2],
-        yaw: def.yaw,
-        hp: ENEMY.hp,
-        state: S.PATROL,
-        targetId: null,
-        seesTarget: false,
-        hasLastSeen: false,
-        lastSeenX: def.pos[0],
-        lastSeenY: def.pos[1],
-        lastSeenZ: def.pos[2],
-        path: [],
-        patrol: def.patrol,
-        patrolIdx: 0,
-        waitUntil: startedAt + 1000 + e * 700,
-        nextThink: startedAt + e * 40,
-        reactionUntil: 0,
-        nextShotAt: 0,
-        burstLeft: 0,
-        alertUntil: 0,
-      });
+    const posts = mission ? missionPosts(this.nav, map, mission.enemyCount, matchId) : map.enemies.slice(0, Math.min(map.enemies.length, 3 + roster.length));
+    for (let e = 0; e < posts.length; e++) {
+      const enemy = makeEnemy(e + 1, posts[e]!, this.ai.hp, startedAt, e);
+      enemy.mag = this.ai.magSize;
+      this.enemies.push(enemy);
     }
-    this.hostage = { state: 'held', by: null, progress: 0, x: map.hostage.pos[0], y: map.hostage.pos[1], z: map.hostage.pos[2] };
+    if (this.mission) this.mission.hostilesTotal = this.enemies.length;
+    this.hostage = { state: 'held', by: null, progress: 0, x: map.hostage.pos[0], y: map.hostage.pos[1], z: map.hostage.pos[2], yaw: map.hostage.yaw };
   }
 
   broadcast(msg: ServerMsg): void {
@@ -174,7 +190,10 @@ export class MatchSession {
     const dt = clamp((now - p.lastStateAt) / 1000, 0.02, 0.5);
     const claimed = { x: clamp(m.p[0], this.map.bounds.minX, this.map.bounds.maxX), z: clamp(m.p[2], this.map.bounds.minZ, this.map.bounds.maxZ) };
     let y = clamp(m.p[1], 0, 40);
-    if (p.lastStateAt > 0) {
+    const moving = p.lastStateAt > 0; // the very first state only places the operator on its spawn
+    const fromX = p.x;
+    const fromZ = p.z;
+    if (moving) {
       const max = p.flags & F_CROUCH ? PLAYER.crouch : p.flags & F_SPRINT ? PLAYER.sprint : PLAYER.walk;
       const dx = claimed.x - p.x;
       const dz = claimed.z - p.z;
@@ -204,6 +223,12 @@ export class MatchSession {
     p.pitch = clamp(m.pitch, -1.48, 1.48);
     p.flags = m.f & ~F_DEAD;
     p.lastStateAt = now;
+    // footsteps: a sprint carries, a walk only a little, a crouch-walk is silent
+    if (moving) {
+      const speed = Math.hypot(claimed.x - fromX, claimed.z - fromZ) / dt;
+      const radius = p.flags & F_CROUCH ? this.ai.stepCrouch : p.flags & F_SPRINT ? this.ai.stepSprint : this.ai.stepWalk;
+      if (speed > 1 && radius > 0) hearNoise(this, p.x, p.y, p.z, radius, now);
+    }
   }
 
   handleFire(p: PlayerState, m: Extract<ClientMsg, { t: 'fire' }>, now: number): void {
@@ -258,11 +283,7 @@ export class MatchSession {
     if (kill && victim) {
       this.broadcast({ t: 'kill', killer: p.id, victim: victim.id, victimKind: 'enemy', headshot: zone === HIT_HEAD });
     }
-    for (const e of this.enemies) {
-      if (e.state === S.PATROL || e.state === S.IDLE) {
-        if (dist2D(e.x, e.z, p.x, p.z) <= ENEMY.hearRange) alertEnemy(this, e, p.x, p.y, p.z, now);
-      }
-    }
+    hearNoise(this, p.x, p.y, p.z, this.ai.hearRange, now); // the shot carries: unaware hostiles come looking
   }
 
   handleReload(p: PlayerState, now: number): void {
@@ -276,6 +297,8 @@ export class MatchSession {
   handleInteract(p: PlayerState): void {
     const h = this.hostage;
     if (this.phase !== 'live' || p.dead || h.state !== 'held') return;
+    // missions are sequential: the hostage can only be freed once every hostile is down
+    if (this.mission && this.mission.stage !== 1) return;
     if (dist2D(p.x, p.z, h.x, h.z) > HOSTAGE.range || Math.abs(p.y - h.y) > 1.5) return;
     // sight line to the hostage, stopping short of the chair they are tied to
     const len = Math.hypot(h.x - p.x, h.z - p.z);
@@ -291,6 +314,7 @@ export class MatchSession {
     if (this.phase !== 'live' || p.dead) return;
     const dmg = Math.max(0, Math.round(amount * CONFIG.enemyDamageScale));
     p.hp = Math.max(0, p.hp - dmg);
+    p.damageTaken += dmg;
     const dx = from[0] - p.x;
     const dz = from[2] - p.z;
     const len = Math.hypot(dx, dz) || 1;
@@ -330,8 +354,10 @@ export class MatchSession {
           }
         }
         if (p.dead) {
-          if (now >= p.respawnAt) this.respawn(p);
-          else alive++;
+          if (!this.mission) {
+            if (now >= p.respawnAt) this.respawn(p);
+            else alive++;
+          }
         } else alive++;
       }
       const h = this.hostage;
@@ -348,14 +374,19 @@ export class MatchSession {
             h.state = 'rescued';
             r.rescued = true;
             this.broadcast({ t: 'hostage', state: 'rescued', progress: 1, by: r.id });
-            this.beginOutro('success', now);
+            // ordinary matches end here; a mission goes on to the escort
+            if (this.mission) advanceStage(this, 2, now);
+            else this.beginOutro('success', now);
           }
         }
       }
       for (const e of this.enemies) tickEnemy(this, e, now, dt);
+      if (this.mission) tickMission(this, now, dt);
       if (this.phase === 'live') {
-        if (total > 0 && alive === 0) this.beginOutro('failed', now);
-        else if (now - this.startedAt > MATCH_TIME_LIMIT_MS) this.beginOutro('failed', now);
+        if (total > 0 && alive === 0) {
+          if (this.mission) this.mission.reason = 'kia';
+          this.beginOutro('failed', now);
+        } else if (!this.mission && now - this.startedAt > MATCH_TIME_LIMIT_MS) this.beginOutro('failed', now);
       }
     } else if (now >= this.outroEndsAt) {
       this.finish(now);
@@ -378,10 +409,11 @@ export class MatchSession {
     this.broadcast({ t: 'player_event', id: p.id, ev: 'respawn', pos: [sp.pos[0], sp.pos[1], sp.pos[2]] });
   }
 
-  private beginOutro(result: 'success' | 'failed', now: number): void {
+  beginOutro(result: 'success' | 'failed', now: number): void {
     if (this.phase !== 'live') return;
     this.phase = 'outro';
     this.result = result;
+    if (this.mission) this.broadcast({ t: 'mission', state: missionState(this, this.mission, now) });
     this.outroEndsAt = now + (result === 'success' ? OUTRO_MS : 3000);
   }
 
@@ -405,6 +437,7 @@ export class MatchSession {
       won: mvp?.id === p.id,
     }));
     this.repo.finalizeMatch(this.matchId, winnerName, rows);
+    const missionEnd = this.mission ? this.finishMission(now, all) : undefined;
     const standings: Standing[] = rows
       .map((r, i) => ({
         username: all[i]!.username,
@@ -423,8 +456,66 @@ export class MatchSession {
       winnerName,
       duration: Math.round((now - this.startedAt) / 1000),
       standings,
+      ...(missionEnd ? { mission: missionEnd } : {}),
     });
     this.phase = 'done';
+  }
+
+  /** Campaign bookkeeping: rank, XP and unlocks are awarded here, once per match and operator. */
+  private finishMission(now: number, all: PlayerState[]): MissionEnd {
+    const m = this.mission!;
+    const def = m.def;
+    const result = this.result ?? 'failed';
+    const reason = m.reason ?? (result === 'success' ? 'extracted' : 'kia');
+    // whole seconds: the clock the players see, the rank and the stored best time all agree
+    const timeMs = Math.round((now - this.startedAt) / 1000) * 1000;
+    const players: MissionPlayerEnd[] = all.map((p) => {
+      const accuracy = p.shotsFired > 0 ? p.shotsHit / p.shotsFired : 0;
+      const rank = result === 'success' ? missionRank(timeMs, def.parMs, accuracy, p.damageTaken) : null;
+      const award = this.progress
+        ? this.progress.award({ matchId: this.matchId, playerId: p.id, mission: def, result, reason, rank, timeMs, kills: p.kills, accuracy })
+        : null;
+      return {
+        username: p.username,
+        kills: p.kills,
+        shotsFired: p.shotsFired,
+        shotsHit: p.shotsHit,
+        accuracy,
+        damageTaken: p.damageTaken,
+        rank,
+        xp: award?.xp ?? 0,
+        firstClear: award?.firstClear ?? false,
+        unlocked: award?.unlocked ?? null,
+        progress: award ? { xp: award.xp, level: award.level, missions: award.missions } : { xp: 0, level: 1, missions: [] },
+      };
+    });
+    return {
+      id: def.id,
+      level: def.level,
+      opName: def.opName,
+      result,
+      reason,
+      duration: Math.round(timeMs / 1000),
+      hostilesLeft: this.enemies.reduce((n, e) => n + (e.state === S.DEAD ? 0 : 1), 0),
+      players,
+    };
+  }
+
+  /** What the clients are told about the mission when the match starts. */
+  missionStart(): MissionStart | null {
+    const def = this.mission?.def;
+    if (!def) return null;
+    return {
+      id: def.id,
+      level: def.level,
+      opName: def.opName,
+      difficulty: def.difficulty,
+      objectives: def.objectives.map((o) => o.label),
+      timeLimitMs: def.timeLimitMs,
+      extractMs: def.extractMs,
+      pickups: def.pickups.map((p) => ({ pos: p.pos, heal: p.heal })),
+      extraction: this.map.extraction,
+    };
   }
 
   /** Abort (everyone left): DB row is closed, partial stats are not rolled into career totals. */

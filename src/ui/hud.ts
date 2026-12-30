@@ -1,4 +1,6 @@
-// Minimal bodycam HUD overlay (DOM): REC + live clock, ammo, health, objective, prompts, kill feed.
+// Minimal bodycam HUD overlay (DOM): REC + live clock, ammo, health, objective, prompts, kill feed,
+// plus the campaign tracker (objectives, countdown, hostiles left, medkits) shown during a mission.
+import type { MissionState } from '../../shared/protocol';
 const $ = <T extends HTMLElement>(root: ParentNode, sel: string): T => root.querySelector(sel) as T;
 
 export class Hud {
@@ -6,11 +8,16 @@ export class Hud {
   private lastClock = '';
   private feedCount = 0;
   private dmgTimer = 0;
+  private missionKey = '';
+  private targetText = '';
 
   constructor(private readonly root: HTMLElement) {
     root.innerHTML = `
       <div class="hud-tl"><div class="obj" id="h-obj"><span class="obj-mark">▸</span><span id="h-objtext">LOCATE &amp; SECURE HOSTAGE</span></div>
-        <div class="obj-sub" id="h-room">ROOM -----</div></div>
+        <div class="obj-sub" id="h-room">ROOM -----</div>
+        <div class="mission hidden" id="h-mission"><div class="m-op" id="h-mop"></div><ol class="m-objs" id="h-mobjs"></ol><div class="m-dist" id="h-mdist"></div></div></div>
+      <div class="hud-tc hidden" id="h-mbar"><div class="m-time" id="h-mtime"></div><div class="m-row"><span id="h-mhost"></span><span id="h-mkit"></span></div></div>
+      <div class="heal" id="h-heal"></div>
       <div class="hud-tr"><div class="rec"><span class="dot"></span>REC</div><div id="h-clock"></div><div class="cam">AXON-SIM // CAM 04</div>
         <div id="h-feed"></div></div>
       <div class="hud-bl"><div class="hp" id="h-hpbox"><div class="hp-bar"><i id="h-hpfill"></i></div><span id="h-hp">100</span></div>
@@ -20,7 +27,7 @@ export class Hud {
       <div class="hud-c"><div class="cross" id="h-cross"></div><div class="hitmark" id="h-hit"></div><div class="dmg" id="h-dmg"><svg viewBox="0 0 44 16" width="44" height="16"><path d="M3 13 L22 3 L41 13" /></svg></div>
         <div class="prompt hidden" id="h-prompt"><span id="h-prompttext"></span><i id="h-promptbar"></i></div></div>
       <div class="hud-bc" id="h-status"></div>
-      <div class="down hidden" id="h-down">OPERATOR DOWN<span>RESPAWN IN <b id="h-downt">5</b></span></div>
+      <div class="down hidden" id="h-down">OPERATOR DOWN<span id="h-downsub">RESPAWN IN <b id="h-downt">5</b></span></div>
       <div class="count hidden" id="h-count"></div>`;
     for (const n of root.querySelectorAll<HTMLElement>('[id^="h-"]')) this.el[n.id.slice(2)] = n;
     this.tick();
@@ -110,9 +117,58 @@ export class Hud {
     }, 6000);
   }
 
-  down(seconds: number | null): void {
+  /** `respawn` is false in a mission: going down ends the operation, there is nothing to wait for. */
+  down(seconds: number | null, respawn = true): void {
     this.el.down!.classList.toggle('hidden', seconds === null);
+    this.el.downsub!.classList.toggle('hidden', !respawn);
     if (seconds !== null) this.el.downt!.textContent = String(Math.max(0, Math.ceil(seconds)));
+  }
+
+  /**
+   * Campaign tracker. `null` hides it (ordinary matches). The server sends the state four times a
+   * second; the DOM is only touched when something it shows has changed.
+   */
+  setMission(st: MissionState | null, opName = ''): void {
+    this.el.mission!.classList.toggle('hidden', st === null);
+    this.el.mbar!.classList.toggle('hidden', st === null);
+    if (!st) {
+      this.missionKey = '';
+      return;
+    }
+    const secs = Math.ceil(st.timeLeftMs / 1000);
+    const key = `${st.stage}|${st.status}|${secs}|${st.hostilesLeft}|${st.pickupsLeft}`;
+    if (key === this.missionKey) return;
+    this.missionKey = key;
+    this.el.mop!.textContent = opName;
+    const list = this.el.mobjs!;
+    list.textContent = '';
+    st.objectives.forEach((o, i) => {
+      const li = document.createElement('li');
+      li.className = o.done ? 'done' : i === st.stage && st.status === 'active' ? 'active' : '';
+      li.textContent = o.label;
+      list.append(li);
+    });
+    this.el.mtime!.textContent = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    this.el.mtime!.classList.toggle('low', secs <= 60);
+    this.el.mhost!.textContent = `HOSTILES ${st.hostilesLeft}/${st.hostilesTotal}`;
+    this.el.mkit!.textContent = `MEDKITS ${st.pickupsLeft}`;
+    if (st.status === 'active') this.setObjective(st.objectives[Math.min(st.stage, st.objectives.length - 1)]!.label);
+    else this.setObjective(st.status === 'success' ? 'MISSION COMPLETE' : 'MISSION FAILED', st.status === 'success' ? 'done' : 'fail');
+  }
+
+  /** Distance / bearing hint to whatever the current objective points at (empty = none). */
+  setTarget(text: string): void {
+    if (text === this.targetText) return;
+    this.targetText = text;
+    this.el.mdist!.textContent = text;
+  }
+
+  /** Medkit feedback: a blue pulse over the whole frame. */
+  heal(): void {
+    const h = this.el.heal!;
+    h.className = 'heal';
+    void h.offsetWidth; // restart the animation
+    h.className = 'heal on';
   }
 
   countdown(n: number | null): void {

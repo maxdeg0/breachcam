@@ -4,7 +4,7 @@ import { ENEMY_STATE, F_ADS, F_CROUCH, F_DEAD, F_FLASHLIGHT, F_RELOADING, F_SPRI
 import { moveCharacter, raycastBoxes, type Body } from '../../shared/collision';
 import { COMPOUND_V1, MAPS, type MapDef } from '../../shared/map';
 import { clamp, damp, dirFromYawPitch, lerp, mulberry32, wrapAngle, type Vec3 } from '../../shared/math';
-import type { ServerMsg } from '../../shared/protocol';
+import type { MissionStart, MissionState, ServerMsg } from '../../shared/protocol';
 import type { GameAudio } from '../audio/audio';
 import type { Input } from '../core/input';
 import { RemoteWorld, type NetClient, type Sample } from '../net/net';
@@ -12,6 +12,7 @@ import { beamGeometry, beamMaterial } from '../render/beam';
 import { Fx } from '../render/fx';
 import { buildHumanoid, type Humanoid } from '../render/humanoid';
 import { buildLevel, makeMaterials, type Level } from '../render/level';
+import { ExtractionBeacons, Pickups } from '../render/pickups';
 import { BodycamPass } from '../render/post';
 import { Viewmodel } from '../render/rifle';
 import { loadHDRI } from '../render/assets';
@@ -86,6 +87,8 @@ export class Game {
   private readonly post = new BodycamPass();
   private level: Level;
   private readonly fx: Fx;
+  private readonly pickups = new Pickups(this.scene);
+  private readonly beacons = new ExtractionBeacons(this.scene);
   private readonly rt: THREE.WebGLRenderTarget;
   private readonly spot: THREE.SpotLight;
   private readonly shaft: THREE.Mesh;
@@ -141,6 +144,10 @@ export class Game {
   private saidContact = false;
   private saidClear = false;
   private saidLocate = false;
+  private saidExtract = false;
+  /** Campaign mission of the running match (null in ordinary matches) and its latest server state. */
+  mission: MissionStart | null = null;
+  missionState: MissionState | null = null;
 
   constructor(
     canvas: HTMLCanvasElement,
@@ -397,12 +404,21 @@ export class Game {
       }
     });
     net.on('hostage', (m) => {
+      if (this.mission) return; // a mission is sequential: its tracker drives the objective line and the chatter
       if (m.state === 'securing') this.hud.setObjective('SECURING HOSTAGE…');
       else if (m.state === 'rescued') {
         this.hud.setObjective('HOSTAGE SECURED', 'done');
         this.audio.click('secure');
         this.audio.radio('secured');
       } else this.hud.setObjective('LOCATE & SECURE HOSTAGE');
+    });
+    net.on('pickup', (m) => {
+      this.pickups.take(m.id);
+      if (m.by !== net.pid) return;
+      const heal = this.mission?.pickups[m.id]?.heal ?? 50;
+      this.hud.heal();
+      this.hud.feed(`<b>MEDKIT</b> ▸ +${heal} HP`);
+      this.audio.click('secure');
     });
     net.on('correct', (m) => {
       // keep the vertical velocity so a correction mid-fall does not snap the operator to the floor
@@ -450,11 +466,43 @@ export class Game {
     this.hostage = null;
   }
 
+  /** Drop everything that belongs to a campaign mission (pickups, beacons, tracker). */
+  private clearMission(): void {
+    this.mission = null;
+    this.missionState = null;
+    this.saidExtract = false;
+    this.pickups.clear();
+    this.beacons.clear();
+    this.hud.setMission(null);
+    this.hud.setTarget('');
+  }
+
+  /** Server mission tracker: four times a second, and on every objective change. */
+  setMissionState(st: MissionState): void {
+    const prev = this.missionState;
+    this.missionState = st;
+    this.hud.setMission(st, this.mission?.opName ?? '');
+    if (!prev || prev.stage !== st.stage) {
+      if (st.stage === 1) this.audio.objective('clear');
+      else if (st.stage === 2) {
+        this.beacons.show(true);
+        this.audio.click('secure');
+        this.audio.objective('secured');
+      }
+    }
+    // arriving at an extraction point (and leaving it again) is worth a radio line
+    if (st.extractProgress > 0 && !this.saidExtract) {
+      this.saidExtract = true;
+      this.audio.objective('extract');
+    } else if (st.extractProgress <= 0) this.saidExtract = false;
+  }
+
   /** Show the spawn view while the room counts down. */
   setCountdown(n: number): void {
     this.mode = 'countdown';
     this.audio.stopRadio();
     this.audio.setScene(this.map.name);
+    this.clearMission();
     this.clearEntities();
     this.view.root.visible = false;
     const sp = this.map.spawns[0]!;
@@ -464,6 +512,7 @@ export class Game {
 
   private startMatch(m: Extract<ServerMsg, { t: 'match_start' }>): void {
     this.setMap(m.map); // the server decides the map: every client builds the same level
+    this.clearMission();
     this.clearEntities();
     this.remote.clear();
     this.names.clear();
@@ -491,6 +540,11 @@ export class Game {
     hs.root.rotation.y = m.hostage.yaw;
     this.scene.add(hs.root);
     this.hostage = hs;
+    this.mission = m.mission ?? null;
+    if (this.mission) {
+      this.pickups.set(this.mission.pickups);
+      this.beacons.set(this.mission.extraction);
+    }
 
     this.matchStartAt = m.serverTime;
     this.warned2 = this.warned1 = this.saidContact = this.saidClear = this.saidLocate = false;
@@ -508,14 +562,15 @@ export class Game {
     this.view.root.visible = true;
     this.opCount = m.players.length;
     this.hud.countdown(null);
-    this.hud.setObjective('LOCATE & SECURE HOSTAGE');
+    this.hud.setObjective(this.mission?.objectives[0] ?? 'LOCATE & SECURE HOSTAGE');
     this.hud.setRoom(this.roomCode, this.opCount);
     this.hud.down(null);
   }
 
   endMatch(result: 'success' | 'failed'): void {
     this.mode = 'results';
-    this.hud.setObjective(result === 'success' ? 'HOSTAGE SECURED' : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
+    this.beacons.show(false);
+    this.hud.setObjective(result === 'success' ? (this.mission ? 'MISSION COMPLETE' : 'HOSTAGE SECURED') : 'MISSION FAILED', result === 'success' ? 'done' : 'fail');
     this.hud.prompt(null);
     this.audio.stinger(result);
     this.audio.radio(result === 'success' ? 'complete' : 'failed');
@@ -525,6 +580,7 @@ export class Game {
   toLobby(): void {
     this.mode = 'lobby';
     this.audio.setScene('menu');
+    this.clearMission();
     this.clearEntities();
     this.view.root.visible = false;
     this.hud.countdown(null);
@@ -779,12 +835,32 @@ export class Game {
 
     // HUD
     const h = this.remote.hostage;
+    const ms = this.missionState;
     const dh = Math.hypot(this.pos.x - map.hostage.pos[0], this.pos.z - map.hostage.pos[2]);
-    if (!this.saidLocate && h.state === 0 && dh < 10 && Math.abs(this.pos.y - map.hostage.pos[1]) < 2) {
+    const nearHostage = h.state === 0 && dh < HOSTAGE.range && Math.abs(this.pos.y - map.hostage.pos[1]) < 1.2 && !this.dead;
+    if (!this.saidLocate && h.state === 0 && dh < 10 && Math.abs(this.pos.y - map.hostage.pos[1]) < 2 && (!ms || ms.stage === 1)) {
       this.saidLocate = true;
       this.audio.radio('locate_hostage');
     }
-    if (h.state === 0 && dh < HOSTAGE.range && Math.abs(this.pos.y - map.hostage.pos[1]) < 1.2 && !this.dead) {
+    if (ms) {
+      // campaign: the objective in progress decides what can be done right now
+      if (ms.stage === 1 && nearHostage) {
+        this.hud.prompt('<kbd>E</kbd>SECURE HOSTAGE');
+        if (inp.hit('KeyE')) this.net.send({ t: 'interact' });
+      } else if (h.state === 1 && h.by === this.net.pid) this.hud.prompt('SECURING HOSTAGE', h.progress);
+      else if (ms.stage === 2 && ms.extractProgress > 0) this.hud.prompt('EXTRACTING · HOLD POSITION', ms.extractProgress);
+      else this.hud.prompt(null);
+      let target = '';
+      if (ms.stage === 1) {
+        const dy = map.hostage.pos[1] - this.pos.y;
+        target = `HOSTAGE ${Math.round(dh)} M${dy > 1.5 ? ' ▲' : dy < -1.5 ? ' ▼' : ''}`;
+      } else if (ms.stage === 2 && this.mission) {
+        let best = Infinity;
+        for (const e of this.mission.extraction) best = Math.min(best, Math.hypot(e[0] - this.pos.x, e[2] - this.pos.z));
+        target = `EXTRACTION ${Math.round(best)} M`;
+      }
+      this.hud.setTarget(target);
+    } else if (nearHostage) {
       this.hud.prompt('<kbd>E</kbd>SECURE HOSTAGE');
       if (inp.hit('KeyE')) this.net.send({ t: 'interact' });
     } else if (h.state === 1 && h.by === this.net.pid) this.hud.prompt('SECURING HOSTAGE', h.progress);
@@ -793,7 +869,7 @@ export class Game {
     this.hud.setHealth(this.hp);
     this.hud.setStance(`${this.crouch ? 'CROUCH' : this.sprint ? 'SPRINT' : 'STAND'} · LIGHT ${this.flashlightOn ? 'ON' : 'OFF'}`);
     this.hud.setAds(this.adsT > 0.4);
-    this.hud.down(this.dead ? (this.respawnAt - Date.now()) / 1000 : null);
+    this.hud.down(this.dead ? (this.respawnAt - Date.now()) / 1000 : null, !this.mission);
     this.statusAcc += dt;
     if (this.statusAcc > 0.5) {
       this.statusAcc = 0;
@@ -801,9 +877,10 @@ export class Game {
     }
   }
 
-  /** Time-warning radio lines driven by the match clock. */
+  /** Time-warning radio lines driven by the match clock (the mission's own countdown in a campaign match). */
   private updateRadio(): void {
-    const left = MATCH_TIME_LIMIT_MS - (Date.now() + this.net.serverOffset - this.matchStartAt);
+    const ms = this.missionState;
+    const left = ms ? ms.timeLeftMs : MATCH_TIME_LIMIT_MS - (Date.now() + this.net.serverOffset - this.matchStartAt);
     if (!this.warned2 && left <= 120000) {
       this.warned2 = true;
       if (left > 60000) this.audio.radio('time');
@@ -869,7 +946,7 @@ export class Game {
       this.saidContact = true;
       this.audio.radio('contact');
     }
-    if (!this.saidClear && this.remote.enemies.size > 0 && alive === 0) {
+    if (!this.saidClear && !this.mission && this.remote.enemies.size > 0 && alive === 0) {
       this.saidClear = true;
       this.audio.radio('clear');
     }
@@ -971,6 +1048,10 @@ export class Game {
         }
       }
     } else this.updateIdle(time);
+    if (this.mode === 'match') {
+      this.pickups.update(time, dt);
+      this.beacons.update(time);
+    }
     this.level.update(time, this.camera.position, this.pool);
     this.fx.update(dt);
     this.hud.update(dt);

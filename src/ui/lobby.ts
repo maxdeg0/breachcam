@@ -13,6 +13,8 @@ export class Lobby {
   room: Extract<ServerMsg, { t: 'lobby_state' }> | null = null;
   private readonly el: Record<string, HTMLElement> = {};
   onPlay: () => void = () => {};
+  /** The operator wants the single-player campaign (mission select + briefing). */
+  onCampaign: () => void = () => {};
   /** The lobby backdrop should show this map (local selection, no room yet). */
   onMapPreview: (id: string) => void = () => {};
   private queued: (() => void) | null = null;
@@ -38,7 +40,8 @@ export class Lobby {
           <h2>OPERATOR</h2>
           <label for="l-name">CALLSIGN</label>
           <input id="l-name" maxlength="16" placeholder="VIPER" autocomplete="off" spellcheck="false" />
-          <button class="btn primary big" id="l-play">PLAY NOW</button>
+          <button class="btn primary big" id="l-campaign">CAMPAIGN</button>
+          <button class="btn big" id="l-play">PLAY NOW</button>
           <button class="btn" id="l-connect">CONNECT</button>
           <div class="profile hidden" id="l-profile"></div>
           <h2>MAP <span class="sub">PICK ONE</span></h2>
@@ -73,6 +76,7 @@ export class Lobby {
         fn();
       });
     click('connect', () => { this.ensureOnline(); });
+    click('campaign', () => this.onCampaign());
     click('play', () => {
       this.onPlay();
       this.whenOnline(() => {
@@ -132,7 +136,8 @@ export class Lobby {
     this.refreshButtons();
   }
 
-  private whenOnline(action: () => void): void {
+  /** Run `action` once the callsign in the input is connected (connecting first if needed). */
+  whenOnline(action: () => void): void {
     if (this.ensureOnline()) action();
     else this.queued = this.connecting ? action : null;
   }
@@ -230,6 +235,11 @@ export class Lobby {
 
   setError(msg: string): void {
     this.el.err!.textContent = msg;
+  }
+
+  /** The last message shown in the lobby's error line. */
+  get error(): string {
+    return this.el.err!.textContent ?? '';
   }
 
   private refreshButtons(): void {

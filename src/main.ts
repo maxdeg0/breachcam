@@ -1,6 +1,7 @@
 // BREACHCAM client entry: wires lobby ↔ network ↔ game and owns the top-level UI flow.
 import './styles.css';
 import { isMapId } from '../shared/map';
+import { getMission } from '../shared/missions';
 import type { ServerMsg } from '../shared/protocol';
 import { GameAudio } from './audio/audio';
 import { Input } from './core/input';
@@ -9,6 +10,7 @@ import { Game } from './game/game';
 import { NetClient } from './net/net';
 import { fetchPlayer } from './ui/api';
 import { AudioSettings } from './ui/audioSettings';
+import { Campaign } from './ui/campaign';
 import { mountCredits } from './ui/credits';
 import { Dialog } from './ui/dialog';
 import { Hud } from './ui/hud';
@@ -42,6 +44,7 @@ audioSettings.bindMute($<HTMLButtonElement>('snd-mute'));
 $('snd-settings').addEventListener('click', () => settingsDialog.open($('snd-settings')));
 $('snd-credits').addEventListener('click', () => creditsDialog.open($('snd-credits')));
 const resultsEl = $('results');
+const campaign = new Campaign($('campaign'), resultsEl, () => net.username);
 const pauseEl = $('pause');
 // starting map: ?map=<id>, else the last one picked in this session, else the first new map
 let startMap = 'safehouse';
@@ -72,6 +75,32 @@ let autoCreatePending = false;
 lobby.onMapPreview = (id) => game.setMap(id);
 
 lobby.onGesture = () => audio.resume();
+lobby.onCampaign = () => {
+  lobby.show(false);
+  void campaign.open();
+};
+campaign.onGesture = () => audio.resume();
+campaign.onBack = () => {
+  campaign.close();
+  lobby.show(true);
+};
+/** Ask the server to start a mission (from the briefing's DEPLOY or the debrief's RETRY). */
+const deployMission = (id: string): void => {
+  input.lock(); // Safari only grants pointer lock during the click itself
+  campaign.setError('');
+  lobby.whenOnline(() => net.send({ t: 'campaign_start', mission: id }));
+  if (lobby.error) campaign.setError(lobby.error); // e.g. the callsign in the lobby is not valid
+};
+campaign.onDeploy = deployMission;
+campaign.onNext = (id) => void campaign.open(id);
+campaign.onMenu = () => {
+  campaign.closeResult();
+  hud.show(false);
+  pauseEl.classList.add('hidden');
+  net.send({ t: 'lobby_return' });
+  lobby.show(true);
+  game.toLobby();
+};
 lobby.onConnect = (name) => net.connect(name);
 lobby.onPlay = () => {
   // Safari requires pointer lock to be requested during the user's click.
@@ -79,6 +108,7 @@ lobby.onPlay = () => {
 };
 net.onError = (message) => {
   lobby.setError(message);
+  if (campaign.isOpen) campaign.setError(message);
   if (game.mode === 'lobby') input.unlock();
 };
 net.on('lobby_left', () => {
@@ -99,6 +129,7 @@ net.onStatus = (s) => {
   lobby.setStatus(s);
   if (s === 'offline') {
     touch?.setRunning(false);
+    campaign.close();
     lobby.clearRoom();
     lobby.show(true);
     hud.show(false);
@@ -119,6 +150,10 @@ net.on('welcome', (m) => {
 
 net.on('error', (m) => {
   lobby.setError(m.message);
+  if (campaign.isOpen || campaign.resultOpen) {
+    campaign.setError(m.message);
+    input.unlock(); // the deploy click already took the pointer: hand it back so the screen can be used
+  }
   lobby.cancelPendingPlay();
   if (game.mode === 'lobby') input.unlock();
   if (m.code === 'ROOM_NOT_FOUND' && autoJoinPending && autoRoom) {
@@ -137,17 +172,26 @@ net.on('lobby_state', (m) => {
   game.roomCode = m.code;
   game.opCount = m.players.length;
   if (m.status === 'lobby') {
-    resultsEl.classList.add('hidden');
     hud.show(false);
     pauseEl.classList.add('hidden');
+    if (campaign.resultOpen || campaign.isOpen) {
+      // the room resets itself (or someone else joined it) while the operator is reading the debrief
+      // or is in the campaign menu: leave that screen up
+      touch?.setRunning(false);
+      game.toLobby();
+      return;
+    }
+    resultsEl.classList.add('hidden');
     lobby.show(true);
     game.toLobby();
   } else if (m.status === 'countdown') {
+    campaign.close();
+    campaign.closeResult();
     resultsEl.classList.add('hidden');
     lobby.show(false);
     hud.show(true);
     hud.setRoom(m.code, m.players.length);
-    hud.setObjective('LOCATE & SECURE HOSTAGE');
+    hud.setObjective((m.mission && getMission(m.mission)?.objectives[0]?.label) || 'LOCATE & SECURE HOSTAGE');
     game.setCountdown(m.countdown);
     input.lock();
   }
@@ -178,8 +222,10 @@ net.on('match_end', (m) => {
   game.endMatch(m.result);
   input.unlock();
   pauseEl.classList.add('hidden');
-  void showResults(m);
+  if (m.mission) campaign.showResult(m);
+  else void showResults(m);
 });
+net.on('mission', (m) => game.setMissionState(m.state));
 
 async function showResults(m: Extract<ServerMsg, { t: 'match_end' }>): Promise<void> {
   const mm = Math.floor(m.duration / 60);
@@ -243,7 +289,7 @@ document.addEventListener('visibilitychange', () => {
   if (!document.hidden) net.ensureConnected();
 });
 
-if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby, audio, settingsDialog, creditsDialog };
+if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby, campaign, audio, settingsDialog, creditsDialog };
 
 let last = performance.now();
 const loop = (now: number): void => {

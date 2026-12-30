@@ -1,0 +1,373 @@
+{
+  "step": "16",
+  "title": "Missions Continue",
+  "model": "MiniMax-M4",
+  "endpoint": "https://api.minimax.io/anthropic",
+  "exitCode": 0,
+  "elapsedSec": 1515.1,
+  "numTurns": 90,
+  "inputTokens": 229241,
+  "outputTokens": 82053,
+  "cacheReadTokens": 9285108,
+  "costUSD": 7.840083999999999,
+  "toolsUsedCount": 89,
+  "toolsUsed": [
+    {
+      "name": "Bash",
+      "target": "ls && echo \"---\" && cat package.json && echo \"---\" && ls src src/* 2>/dev/null |"
+    },
+    {
+      "name": "Bash",
+      "target": "ls workflow && echo \"---\" && cat workflow/16_missions_prompt.md 2>/dev/null | he"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run test:missions 2>&1 | tail -60"
+    },
+    {
+      "name": "Bash",
+      "target": "wc -l scripts/test-missions.ts shared/missions.ts shared/protocol.ts server/sim/"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run test:missions 2>&1 | head -40"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/scripts/test-missions.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/shared/missions.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/server/sim/enemyAI.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/server/sim/matchSession.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/server/db/progressRepo.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/shared/protocol.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/server/sim/missionDirector.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/server/rest/routes.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\nimport re,io\np='server/sim/matchSession.ts'\ns=open(p).read()\na"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='server/sim/enemyAI.ts'\ns=open(p).read()\na=s[s.index(\"/** Ne"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"F_CROUCH\\|F_SPRINT\\|F_ADS\\|F_DEAD\\|F_RELOADING\\|ENEMY_STATE\\|export con"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='scripts/test-missions.ts'\ns=open(p).read()\na=s[s.index(\"  /"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run test:missions 2>&1 | tail -40"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='scripts/test-missions.ts'\ns=open(p).read()\na=s[s.index(\"  /"
+    },
+    {
+      "name": "Bash",
+      "target": "cat > /tmp/dbg-foot.ts <<'EOF'\nimport { openDatabase } from '/workspace/breachca"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='scripts/test-missions.ts'\ns=open(p).read()\na=\"\"\"    calm();"
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 186,235p server/sim/matchSession.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='scripts/test-missions.ts'\ns=open(p).read()\na=\"\"\"        s.h"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='server/sim/matchSession.ts'\ns=open(p).read()\na=\"      if (s"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"export const clamp\\|export function clamp\" -A3 shared/math.ts; grep -n "
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='server/sim/matchSession.ts'\ns=open(p).read()\na=\"      if (p"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='server/sim/matchSession.ts'\ns=open(p).read()\na=\"      if (p"
+    },
+    {
+      "name": "Bash",
+      "target": "for i in 1 2 3; do npm run test:missions 2>&1 | grep -E \"✗|PASSED|FAILED\"; done"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/game/game.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "cat src/ui/hud.ts src/ui/api.ts index.html src/net/net.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "cat src/ui/lobby.ts && cat src/core/touch.ts | head -150 && cat src/audio/radio."
+    },
+    {
+      "name": "Bash",
+      "target": "cat /tmp/claude-1000/-workspace-breachcam-missions/1df1b17b-cf8c-4ef8-ad7c-62005"
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 1,60p src/styles.css; echo ......; sed -n 345,500p src/styles.css; echo ."
+    },
+    {
+      "name": "Bash",
+      "target": "cat server/net/lobbyManager.ts; sed -n 1,140p server/net/wsServer.ts; cat server"
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 955,1035p src/audio/audio.ts; cat /tmp/claude-1000/-workspace-breachcam-m"
+    },
+    {
+      "name": "Bash",
+      "target": "cat src/ui/uiSounds.ts; sed -n 150,260p src/core/touch.ts; cat /tmp/claude-1000/"
+    },
+    {
+      "name": "Write",
+      "target": "/workspace/breachcam_missions/src/render/pickups.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/ui/hud.ts'\ns=open(p).read()\n\na=\"\"\"// Minimal bodycam HU"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/ui/api.ts'\ns=open(p).read()\na=\"\"\"async function get<T>("
+    },
+    {
+      "name": "Write",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/ui/lobby.ts'\ns=open(p).read()\na=\"\"\"          <button cl"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/game/game.ts'\ns=open(p).read()\ndef rep(a,b,count=1):\n  "
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 564,580p src/game/game.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/game/game.ts'\ns=open(p).read()\na=\"\"\"    this.beacons.sh"
+    },
+    {
+      "name": "Bash",
+      "target": "cat >> src/styles.css <<'EOF'\n\n/* ----------------------------------------------"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/ui/campaign.ts'\ns=open(p).read()\na=\"\"\"import { nextMiss"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -30"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run build 2>&1 | tail -15"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run test:slice 2>&1 | grep -E \"✗|PASSED|FAILED|FAIL|Error|error|^[0-9]+\\.\" |"
+    },
+    {
+      "name": "Bash",
+      "target": "ls /workspace/bodycam_fps/node_modules | grep -i -E \"playwright|puppeteer\" ; ls "
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 1,80p server/index.ts; ls node_modules | head -5; ls dist/server/server |"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"chrome\\|args\\|headless\\|swiftshader\\|playwright\" scripts/capture_shots."
+    },
+    {
+      "name": "Bash",
+      "target": "sed -n 40,62p scripts/capture_shots.py; ls /opt/google/chrome/chrome 2>/dev/null"
+    },
+    {
+      "name": "Bash",
+      "target": "mkdir -p /tmp/bc-smoke && cat > /tmp/bc-smoke/smoke.py <<'EOF'\n# One quick headl"
+    },
+    {
+      "name": "Bash",
+      "target": "cat > /tmp/bc-smoke/smoke2.py <<'EOF'\n# Headless check of the debrief screen (sy"
+    },
+    {
+      "name": "Bash",
+      "target": "cd /tmp/bc-smoke && python3 - <<'EOF'\nimport re\ns=open('smoke2.py').read()\na='''"
+    },
+    {
+      "name": "Bash",
+      "target": "cd /tmp/bc-smoke && python3 - <<'EOF'\ns=open('smoke2.py').read()\na='''        pa"
+    },
+    {
+      "name": "Bash",
+      "target": "cd /tmp/bc-smoke && python3 - <<'EOF'\ns=open('smoke2.py').read()\na='''        pa"
+    },
+    {
+      "name": "Bash",
+      "target": "python3 - <<'EOF'\np='src/ui/campaign.ts'\ns=open(p).read()\na=\"\"\"  setError(msg: s"
+    },
+    {
+      "name": "Bash",
+      "target": "grep -n \"mr-retry\\|mr-menu\\|setError\" -B1 -A3 src/ui/campaign.ts | sed -n 1,40p;"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -3 && npm run build 2>&1 | tail -2 && cd /tmp/bc-s"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -3 && npm run build 2>&1 | tail -2 && cd /tmp/bc-s"
+    },
+    {
+      "name": "Bash",
+      "target": "cd /tmp/bc-smoke && python3 - <<'EOF'\ns=open('smoke2.py').read()\na='''        pa"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/ui/campaign.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -3 && npm run build 2>&1 | tail -2 && cd /tmp/bc-s"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -2; echo \"typecheck exit: ${PIPESTATUS[0]}\"; npm r"
+    },
+    {
+      "name": "Bash",
+      "target": "git status --short | head -40; echo ---; pgrep -af \"dist/server/server/index.js|"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/main.ts"
+    },
+    {
+      "name": "Read",
+      "target": "/workspace/breachcam_missions/src/ui/lobby.ts"
+    },
+    {
+      "name": "Edit",
+      "target": "/workspace/breachcam_missions/src/ui/lobby.ts"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run typecheck 2>&1 | tail -2; echo \"typecheck exit: ${PIPESTATUS[0]}\"; npm r"
+    },
+    {
+      "name": "Bash",
+      "target": "npm run test:slice 2>&1 | grep -E \"✗|PASSED|FAILED|Error|^[0-9]+\\.\" ; echo \"test"
+    },
+    {
+      "name": "Bash",
+      "target": "rm -rf /tmp/bc-smoke /tmp/dbg-foot.ts; git diff --stat -- src index.html shared "
+    },
+    {
+      "name": "Bash",
+      "target": "pgrep -af \"dist/server/server/index.js\" | grep -v pgrep; for p in $(pgrep -f \"di"
+    },
+    {
+      "name": "Write",
+      "target": "/workspace/breachcam_missions/workflow/16_missions_summary.md"
+    }
+  ],
+  "resultPreview": "Step 16 is finished: `npm run typecheck`, `npm run build`, `npm run test:missions` and `npm run test:slice` all pass, and the summary is in `workflow/16_missions_summary.md`. Nothing is committed, and no server of mine is left running.\n\n**The four failing checks — all were real bugs, not just test noise**\n\n| Check | Cause | Fix |\n|---|---|---|\n| rank curve | the time term saturated, so a slow run never dropped below B | reweighted score: 42% time, 30% accuracy, 28% damage; the time score is 1 up to 0.8× par, 0 at 1.4× par, −1 at 2× par |\n| sprinting footsteps | the server measured speed after overwriting the position, so hostiles never heard steps | speed is measured from the previous position; the test now picks any hostile with a hidden approach instead of depending on where one happened to be after two minutes of patrol |\n| hurt hostile cover | a hostile stopping short of its cover spot could still be visible | cover spots must stay hidden 0.3 m around them; a hostile settles within 0.2 m |\n| persisted progress | the stored best time was in milliseconds, the debrief clock in whole seconds | a mission is timed, ranked and stored in whole seconds |\n\n`test:missions` also passed three consecutive runs after the fixes.\n\n**Client campaign integration**\n- **Campaign screen** (`src/ui/campaign.ts`): mission select and briefing with op name, objectives, difficulty, enemy count, time limit, rewards, lock state, best rank/time and Deploy.\n- **HUD** (`src/ui/hud.ts`): sequential objective tracker, countdown, hostiles remaining, extraction progress, medkit flash.\n- **Pickups** (`src/render/pickups.ts`): glowing medkits and extraction beacons.\n- **Debrief**: kills, accuracy, time, rank, XP, level, and Next Mission / Retry / Main Menu.\n- **Audio**: `missionStart`, `objective`, `radio` and `stinger` are all hooked.\n\n**Verification beyond the four commands**\n\nI ran two one-off headless Chrome passes (temporary ports and database, no screenshots). They covered lobby → CAMPAIGN → briefing → locked mission refused → DEPLOY → match with the tracker, and both debrief screens with their buttons. No page errors. The debrief was driven with a synthetic end message, so Retry against a real finished match was not exercised in the browser.\n\n**Not verified**\n- How the medkits and beacons look in the render — no screenshots were taken.\n- Audio playback.\n- A full mission played in the browser; completion, failure, unlocking and persistence are covered by `test:missions` with real WebSocket clients.\n- Touch layout on a device, and WebKit.\n\n**Merge note:** none of `src/render/level.ts`, `build.ts`, `dress.ts`, `env.ts`, `textures.ts` or `shared/maps/*` were touched. `pickups.ts` is new and only imports `radialTexture` from `textures.ts`.\n\nOne thing to be aware of: with the footstep fix, hostiles now react to nearby walking and sprinting, which makes missions harder than before. The `stepWalk` and `stepSprint` radii in `shared/missions.ts` are the knobs if Level 1 feels too punishing."
+}

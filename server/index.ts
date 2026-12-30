@@ -5,6 +5,7 @@ import path from 'node:path';
 import express from 'express';
 import { CONFIG } from './config.js';
 import { openDatabase } from './db/index.js';
+import { ProgressRepo } from './db/progressRepo.js';
 import { Repo } from './db/repo.js';
 import { LobbyManager } from './net/lobbyManager.js';
 import { WsServer } from './net/wsServer.js';
@@ -12,16 +13,17 @@ import { createApi } from './rest/routes.js';
 
 const db = openDatabase(CONFIG.dbPath);
 const repo = new Repo(db);
+const progress = new ProgressRepo(db);
 
 const app = express();
 app.disable('x-powered-by');
 const httpServer = http.createServer(app);
 
 let ws: WsServer;
-const lobbies = new LobbyManager(repo, (playerId, msg) => ws.send(playerId, msg));
+const lobbies = new LobbyManager(repo, (playerId, msg) => ws.send(playerId, msg), progress);
 ws = new WsServer(httpServer, repo, lobbies);
 
-app.use('/api', createApi(repo, lobbies, () => ws.online));
+app.use('/api', createApi(repo, lobbies, () => ws.online, progress));
 if (fs.existsSync(CONFIG.clientDir)) {
   app.use(express.static(CONFIG.clientDir, {
     setHeaders(res, file) {
