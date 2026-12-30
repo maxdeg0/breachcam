@@ -1,6 +1,6 @@
 // Lobbies (rooms) and the match lifecycle: lobby → countdown → live → ended → lobby.
 import { COUNTDOWN_MS, RESULTS_HOLD_MS, ROOM_CODE_ALPHABET, ROOM_CODE_LEN } from '../../shared/constants.js';
-import { MAPS, type MapDef } from '../../shared/map.js';
+import { DEFAULT_MAP, isMapId, MAPS, type MapDef } from '../../shared/map.js';
 import type { LobbyInfo, LobbyPlayer, RoomStatus, ServerMsg } from '../../shared/protocol.js';
 import { CONFIG } from '../config.js';
 import type { Repo } from '../db/repo.js';
@@ -43,7 +43,7 @@ export class LobbyManager {
 
   /** `code` lets a client ask for a specific room code (used by ?room=CODE links); ignored if taken. */
   create(host: PlayerState, mapName?: string, code?: string): Room {
-    const map = MAPS[mapName ?? 'compound_v1'] ?? MAPS.compound_v1!;
+    const map = (isMapId(mapName) ? MAPS[mapName] : MAPS[DEFAULT_MAP])!;
     const room: Room = {
       code: code && !this.rooms.has(code) ? code : this.newCode(),
       hostId: host.id,
@@ -73,14 +73,35 @@ export class LobbyManager {
     return null;
   }
 
-  quickJoin(p: PlayerState): Room {
+  /** Join any open room (preferring the requested map), or open a new one on that map. */
+  quickJoin(p: PlayerState, mapName?: string): Room {
+    const want = isMapId(mapName) ? mapName : null;
+    let fallback: Room | null = null;
     for (const room of this.rooms.values()) {
-      if (room.status === 'lobby' && room.players.size < CONFIG.maxPlayers) {
+      if (room.status !== 'lobby' || room.players.size >= CONFIG.maxPlayers) continue;
+      if (want === null || room.map.name === want) {
         this.join(p, room.code);
         return room;
       }
+      fallback ??= room;
     }
-    return this.create(p);
+    if (want === null && fallback) {
+      this.join(p, fallback.code);
+      return fallback;
+    }
+    return this.create(p, want ?? undefined);
+  }
+
+  /** Host changes the room's map while it is still in the lobby. */
+  setMap(p: PlayerState, mapName: string): 'NOT_IN_ROOM' | 'NOT_HOST' | 'ROOM_LOCKED' | 'BAD_MAP' | null {
+    const room = this.roomOf(p);
+    if (!room) return 'NOT_IN_ROOM';
+    if (room.hostId !== p.id) return 'NOT_HOST';
+    if (room.status !== 'lobby') return 'ROOM_LOCKED';
+    if (!isMapId(mapName)) return 'BAD_MAP';
+    room.map = MAPS[mapName]!;
+    this.broadcastState(room);
+    return null;
   }
 
   leave(p: PlayerState): void {
@@ -175,9 +196,9 @@ export class LobbyManager {
       matchId,
       map: room.map.name,
       seed: matchId,
-      players: roster.map((p) => ({ id: p.id, username: p.username, pos: [p.x, 0, p.z] as [number, number, number], yaw: p.yaw })),
-      enemies: s.enemies.map((e) => ({ id: e.id, pos: [e.x, 0, e.z] as [number, number, number], yaw: e.yaw })),
-      hostage: { pos: [room.map.hostage.pos[0], 0, room.map.hostage.pos[2]] as [number, number, number], yaw: room.map.hostage.yaw },
+      players: roster.map((p) => ({ id: p.id, username: p.username, pos: [p.x, p.y, p.z] as [number, number, number], yaw: p.yaw })),
+      enemies: s.enemies.map((e) => ({ id: e.id, pos: [e.x, e.y, e.z] as [number, number, number], yaw: e.yaw })),
+      hostage: { pos: [room.map.hostage.pos[0], room.map.hostage.pos[1], room.map.hostage.pos[2]] as [number, number, number], yaw: room.map.hostage.yaw },
       serverTime: now,
     });
   }

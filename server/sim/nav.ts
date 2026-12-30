@@ -17,13 +17,13 @@ export class Nav {
     return n;
   }
 
-  /** Nearest node, preferring ones with an unobstructed straight line. */
-  nearest(x: number, z: number): number {
+  /** Nearest node (3D: other floors are penalised), preferring ones with an unobstructed straight line. */
+  nearest(x: number, y: number, z: number): number {
     let best = this.nodes[0]!.id;
     let bestScore = Infinity;
     for (const n of this.nodes) {
-      const d = Math.hypot(n.x - x, n.z - z);
-      const clear = !segmentBlocked([x, 1.5, z], [n.x, 1.5, n.z], this.map.colliders);
+      const d = Math.hypot(n.x - x, n.z - z) + Math.abs(n.y - y) * 3;
+      const clear = !segmentBlocked([x, y + 1.5, z], [n.x, n.y + 1.5, n.z], this.map.colliders);
       const score = d + (clear ? 0 : 1000);
       if (score < bestScore) {
         bestScore = score;
@@ -33,10 +33,10 @@ export class Nav {
     return best;
   }
 
-  /** Node ids from the node nearest (x,z) to the node nearest (tx,tz). */
-  pathFrom(x: number, z: number, tx: number, tz: number): number[] {
-    const start = this.nearest(x, z);
-    const goal = this.nearest(tx, tz);
+  /** Node ids from the node nearest (x,y,z) to the node nearest (tx,ty,tz). */
+  pathFrom(x: number, y: number, z: number, tx: number, ty: number, tz: number): number[] {
+    const start = this.nearest(x, y, z);
+    const goal = this.nearest(tx, ty, tz);
     if (start === goal) return [goal];
     const dist = new Map<number, number>([[start, 0]]);
     const prev = new Map<number, number>();
@@ -59,7 +59,7 @@ export class Nav {
       for (const nb of node.links) {
         if (done.has(nb)) continue;
         const n = this.node(nb);
-        const nd = curD + Math.hypot(n.x - node.x, n.z - node.z);
+        const nd = curD + Math.hypot(n.x - node.x, n.z - node.z, (n.y - node.y) * 2);
         if (nd < (dist.get(nb) ?? Infinity)) {
           dist.set(nb, nd);
           prev.set(nb, cur);

@@ -49,10 +49,11 @@ export type ClientMsg =
   | { t: 'hello'; username: string }
   | { t: 'lobby_create'; map?: string; code?: string }
   | { t: 'lobby_join'; code: string }
-  | { t: 'lobby_quickjoin' }
+  | { t: 'lobby_quickjoin'; map?: string }
   | { t: 'lobby_leave' }
   | { t: 'lobby_start' }
   | { t: 'lobby_ready'; ready: boolean }
+  | { t: 'lobby_setmap'; map: string }
   | { t: 'lobby_list' }
   | { t: 'state'; n: number; p: Vec3; yaw: number; pitch: number; f: number }
   | { t: 'fire'; id: number; o: Vec3; d: Vec3 }
@@ -91,8 +92,8 @@ export type ServerMsg =
 
 // Snapshot row layouts (positional arrays keep frames small).
 export const PS = { ID: 0, X: 1, Y: 2, Z: 3, YAW: 4, PITCH: 5, FLAGS: 6, HP: 7 } as const;
-export const ES = { ID: 0, X: 1, Z: 2, YAW: 3, STATE: 4, HP: 5 } as const;
-export const HS = { STATE: 0, PROGRESS: 1, BY: 2, X: 3, Z: 4 } as const;
+export const ES = { ID: 0, X: 1, Y: 2, Z: 3, YAW: 4, STATE: 5, HP: 6 } as const;
+export const HS = { STATE: 0, PROGRESS: 1, BY: 2, X: 3, Y: 4, Z: 5 } as const;
 
 const num = (v: unknown): v is number => typeof v === 'number' && Number.isFinite(v);
 
@@ -110,6 +111,9 @@ export function parseClientMsg(raw: unknown): ClientMsg | null {
     case 'lobby_join':
       return typeof m.code === 'string' && m.code.length <= ROOM_CODE_LEN ? { t: 'lobby_join', code: m.code.toUpperCase() } : null;
     case 'lobby_quickjoin':
+      return { t: 'lobby_quickjoin', ...(typeof m.map === 'string' ? { map: m.map } : {}) };
+    case 'lobby_setmap':
+      return typeof m.map === 'string' ? { t: 'lobby_setmap', map: m.map } : null;
     case 'lobby_leave':
     case 'lobby_start':
     case 'lobby_list':

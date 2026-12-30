@@ -9,11 +9,11 @@ export interface TexSet {
   normalMap: THREE.Texture;
   roughnessMap: THREE.Texture;
 }
-export type TexId = 'tile' | 'plaster' | 'ceil' | 'concrete' | 'wood' | 'boards' | 'carpet' | 'crate' | 'metal' | 'corrugated';
+export type TexId = 'tile' | 'plaster' | 'ceil' | 'concrete' | 'wood' | 'boards' | 'carpet' | 'crate' | 'metal' | 'corrugated' | 'brick' | 'asphalt' | 'dirt' | 'grate' | 'fence';
 export type Textures = Record<TexId, TexSet>;
 
 /** World size (metres) covered by one repeat of each texture. */
-export const TEX_WORLD: Record<TexId, number> = { tile: 1.6, plaster: 3, ceil: 3, concrete: 3, wood: 1.2, boards: 2.4, carpet: 2, crate: 1, metal: 1, corrugated: 2.4 };
+export const TEX_WORLD: Record<TexId, number> = { tile: 1.6, plaster: 3, ceil: 3, concrete: 3, wood: 1.2, boards: 2.4, carpet: 2, crate: 1, metal: 1, corrugated: 2.4, brick: 1.6, asphalt: 3, dirt: 3, grate: 0.6, fence: 1.2 };
 
 function valueNoise(n: number, cx: number, cy: number, seed: number): Float32Array {
   const r = mulberry32(seed);
@@ -86,6 +86,8 @@ interface Texel {
   b: number;
   h: number;
   ro: number;
+  /** Opacity (grating, chain-link): anything below 0.5 is cut out. */
+  a: number;
 }
 type Fn = (x: number, y: number, i: number, t: Texel) => void;
 
@@ -101,13 +103,14 @@ function make(n: number, normalStrength: number, fn: Fn): TexSet {
   const col = new Float32Array(n * n * 3);
   const hgt = new Float32Array(n * n);
   const rgh = new Float32Array(n * n);
-  const t: Texel = { r: 0, g: 0, b: 0, h: 0.5, ro: 0.8 };
+  const t: Texel = { r: 0, g: 0, b: 0, h: 0.5, ro: 0.8, a: 1 };
   for (let y = 0; y < n; y++) {
     for (let x = 0; x < n; x++) {
       const i = y * n + x;
       t.r = t.g = t.b = 0.5;
       t.h = 0.5;
       t.ro = 0.8;
+      t.a = 1;
       fn(x, y, i, t);
       col[i * 3] = t.r;
       col[i * 3 + 1] = t.g;
@@ -135,7 +138,7 @@ function make(n: number, normalStrength: number, fn: Fn): TexSet {
       ci.data[o] = cl(col[i * 3]!) * 255;
       ci.data[o + 1] = cl(col[i * 3 + 1]!) * 255;
       ci.data[o + 2] = cl(col[i * 3 + 2]!) * 255;
-      ci.data[o + 3] = 255;
+      ci.data[o + 3] = cl(t.a) * 255;
       const xl = hgt[y * n + ((x + n - 1) % n)]!;
       const xr = hgt[y * n + ((x + 1) % n)]!;
       const yu = hgt[((y + n - 1) % n) * n + x]!;
@@ -477,6 +480,120 @@ function corrugated(n: number): TexSet {
   });
 }
 
+// ------------------------------------------------------------------ exterior + industrial surfaces
+function brick(n: number): TexSet {
+  const rows = 16;
+  const cols = 8;
+  const bh = n / rows;
+  const bw = n / cols;
+  const r = mulberry32(81);
+  const val = Array.from({ length: rows * cols }, () => 0.7 + r() * 0.45);
+  const dark = Array.from({ length: rows * cols }, () => r() < 0.14);
+  const big = fbm(n, 3, 3, 4, 82);
+  const fine = fbm(n, 64, 64, 2, 83);
+  return make(n, 3.0, (x, y, i, t) => {
+    const row = Math.floor(y / bh);
+    const xo = (x + (row % 2) * (bw / 2)) % n;
+    const ci = Math.floor(xo / bw);
+    const lx = xo - ci * bw;
+    const ly = y - row * bh;
+    const e = Math.min(lx, ly, bw - 1 - lx, bh - 1 - ly);
+    const mortar = sat(1 - (e - 1.5) / 1.5);
+    const k = row * cols + ci;
+    let v = val[k]! * (0.8 + 0.3 * fine[i]!) * (0.85 + 0.3 * big[i]!);
+    if (dark[k]) v *= 0.6;
+    t.r = 0.42 * v;
+    t.g = 0.21 * v;
+    t.b = 0.16 * v;
+    t.h = 0.75 + 0.1 * fine[i]!;
+    t.ro = 0.88;
+    if (mortar > 0) {
+      const g = 0.34 + 0.1 * fine[i]!;
+      t.r += (g - t.r) * mortar;
+      t.g += (g * 0.97 - t.g) * mortar;
+      t.b += (g * 0.92 - t.b) * mortar;
+      t.h += (0.2 - t.h) * mortar;
+      t.ro += (0.97 - t.ro) * mortar;
+    }
+  });
+}
+
+function asphalt(n: number): TexSet {
+  const big = fbm(n, 3, 3, 4, 91);
+  const fine = fbm(n, 96, 96, 2, 92);
+  const cr = cracks(n, 6, 94, 110);
+  const r = mulberry32(95);
+  const speck = new Float32Array(n * n);
+  for (let i = 0; i < speck.length; i++) speck[i] = r() < 0.02 ? 1 : 0;
+  return make(n, 2.0, (_x, _y, i, t) => {
+    const v = (0.19 + 0.1 * big[i]! + 0.08 * (fine[i]! - 0.5) + 0.1 * speck[i]!) * (1 - 0.6 * cr[i]!);
+    t.r = v;
+    t.g = v;
+    t.b = v * 1.03;
+    t.h = 0.5 + 0.25 * fine[i]! + 0.3 * speck[i]! - 0.5 * cr[i]!;
+    t.ro = 0.85 - 0.15 * big[i]!;
+  });
+}
+
+function dirt(n: number): TexSet {
+  const big = fbm(n, 3, 3, 5, 101);
+  const mid = fbm(n, 12, 12, 3, 102);
+  const fine = fbm(n, 96, 96, 2, 103);
+  const cr = cracks(n, 4, 104, 80);
+  const r = mulberry32(105);
+  const peb = new Float32Array(n * n);
+  for (let i = 0; i < peb.length; i++) peb[i] = r() < 0.006 ? 0.5 + r() * 0.5 : 0;
+  return make(n, 2.4, (_x, _y, i, t) => {
+    const v = 0.55 + 0.5 * big[i]! + 0.25 * (mid[i]! - 0.5) + 0.15 * (fine[i]! - 0.5);
+    const p = peb[i]!;
+    t.r = 0.21 * v * (1 - p) + 0.3 * p;
+    t.g = 0.175 * v * (1 - p) + 0.29 * p;
+    t.b = 0.13 * v * (1 - p) + 0.27 * p;
+    t.h = 0.45 + 0.3 * mid[i]! + 0.5 * p - 0.4 * cr[i]!;
+    t.ro = 0.97 - 0.2 * p;
+  });
+}
+
+/** Steel bar grating: see-through between the bars (alpha cut-out). */
+function grate(n: number): TexSet {
+  const cells = 10;
+  const cp = n / cells;
+  const fine = fbm(n, 64, 64, 2, 111);
+  const rust = fbm(n, 4, 4, 3, 112);
+  return make(n, 2.0, (x, y, i, t) => {
+    const lx = x % cp;
+    const ly = y % cp;
+    const bar = Math.min(lx, cp - lx) < cp * 0.14 || Math.min(ly, cp - ly) < cp * 0.09;
+    const ru = sat((rust[i]! - 0.6) * 6);
+    const v = 0.24 + 0.08 * fine[i]!;
+    t.r = v * (1 - ru) + 0.25 * ru;
+    t.g = v * 1.02 * (1 - ru) + 0.13 * ru;
+    t.b = v * 1.06 * (1 - ru) + 0.07 * ru;
+    t.h = bar ? 0.8 : 0.2;
+    t.ro = 0.45 + 0.4 * ru;
+    t.a = bar ? 1 : 0;
+  });
+}
+
+/** Chain-link mesh: diagonal wires, see-through between them. */
+function fence(n: number): TexSet {
+  const cells = 8;
+  const cp = n / cells;
+  const fine = fbm(n, 64, 64, 2, 121);
+  return make(n, 1.5, (x, y, i, t) => {
+    const u = (x + y) % cp;
+    const v = (((x - y) % cp) + cp) % cp;
+    const wire = Math.min(u, cp - u) < cp * 0.1 || Math.min(v, cp - v) < cp * 0.1;
+    const g = 0.32 + 0.08 * fine[i]!;
+    t.r = g;
+    t.g = g * 1.02;
+    t.b = g * 1.04;
+    t.h = wire ? 0.8 : 0.3;
+    t.ro = 0.5;
+    t.a = wire ? 1 : 0;
+  });
+}
+
 export function makeTextures(): Textures {
   return {
     tile: tile(512),
@@ -489,6 +606,11 @@ export function makeTextures(): Textures {
     crate: crate(256),
     metal: metal(256),
     corrugated: corrugated(256),
+    brick: brick(512),
+    asphalt: asphalt(512),
+    dirt: dirt(512),
+    grate: grate(256),
+    fence: fence(256),
   };
 }
 

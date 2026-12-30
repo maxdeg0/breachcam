@@ -1,7 +1,12 @@
 // Collision + ray queries against the map's axis-aligned boxes. Shared by client (movement,
 // decals) and server (movement validation, AI line of sight, hitscan).
-import type { Box } from './map.js';
-import type { Vec3 } from './math.js';
+import type { Box, MapBounds } from './map.js';
+import { clamp, type Vec3 } from './math.js';
+
+/** A character can step onto any surface up to this far above its feet (stairs, kerbs, pallets). */
+export const STEP_H = 0.45;
+export const GRAVITY = 22;
+export const MAX_FALL = 30;
 
 /**
  * Push a vertical cylinder (circle in XZ) out of every collider it overlaps.
@@ -39,6 +44,69 @@ export function resolveCircle(p: { x: number; z: number }, radius: number, y0: n
       moved = true;
     }
     if (!moved) break;
+  }
+}
+
+/** Highest walkable surface (box top) under a disc at (x, z) that is not above `maxY`. */
+export function groundAt(x: number, z: number, radius: number, maxY: number, boxes: Box[], baseY = 0): number {
+  let g = baseY;
+  const r2 = radius * radius;
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i]!;
+    const top = b.max[1];
+    if (top > maxY || top <= g) continue;
+    const cx = x < b.min[0] ? b.min[0] : x > b.max[0] ? b.max[0] : x;
+    const cz = z < b.min[2] ? b.min[2] : z > b.max[2] ? b.max[2] : z;
+    const dx = x - cx;
+    const dz = z - cz;
+    if (dx * dx + dz * dz < r2) g = top;
+  }
+  return g;
+}
+
+export interface Body {
+  x: number;
+  y: number;
+  z: number;
+  vy: number;
+  grounded: boolean;
+}
+
+/**
+ * Move a vertical cylinder (circle in XZ, `height` tall, feet at `y`) by (dx, dz) and settle it on
+ * whatever is underneath: floor slabs, stair treads, catwalks. Steps up/down by itself, falls with
+ * gravity, and is pushed out of walls on whatever level it is on. Shared by the client (movement)
+ * and the server-side checks (reachability, tests).
+ */
+export function moveCharacter(b: Body, dx: number, dz: number, dt: number, radius: number, height: number, boxes: Box[], bounds: MapBounds): void {
+  const dist = Math.hypot(dx, dz);
+  const n = Math.max(1, Math.ceil(dist / 0.12));
+  for (let i = 0; i < n; i++) {
+    b.x += dx / n;
+    b.z += dz / n;
+    resolveCircle(b, radius, b.y + STEP_H, b.y + height, boxes);
+    b.x = clamp(b.x, bounds.minX, bounds.maxX);
+    b.z = clamp(b.z, bounds.minZ, bounds.maxZ);
+    if (b.grounded) {
+      const g = groundAt(b.x, b.z, radius * 0.55, b.y + STEP_H, boxes);
+      if (g >= b.y - STEP_H) {
+        b.y = g;
+        b.vy = 0;
+      } else {
+        b.grounded = false;
+        b.vy = 0;
+      }
+    }
+  }
+  if (!b.grounded) {
+    b.vy = Math.max(-MAX_FALL, b.vy - GRAVITY * dt);
+    b.y += b.vy * dt;
+    const g = groundAt(b.x, b.z, radius * 0.55, b.y + 0.02, boxes);
+    if (b.y <= g) {
+      b.y = g;
+      b.vy = 0;
+      b.grounded = true;
+    }
   }
 }
 
@@ -116,12 +184,12 @@ export const HIT_TORSO = 1;
 export const HIT_LEGS = 2;
 
 /**
- * Ray vs. a standing humanoid centred at (x, z) facing `yaw`. Returns the nearest hit zone
+ * Ray vs. a standing humanoid centred at (x, z), feet at `y`, facing `yaw`. Returns the nearest hit zone
  * and distance, or null. `heightScale` shrinks the figure (crouching player).
  */
-export function rayHumanoid(o: Vec3, d: Vec3, x: number, z: number, yaw: number, maxT: number, scale = 1): { zone: number; t: number } | null {
+export function rayHumanoid(o: Vec3, d: Vec3, x: number, y: number, z: number, yaw: number, maxT: number, scale = 1): { zone: number; t: number } | null {
   // Head: sphere.
-  const hy = 1.62 * scale;
+  const hy = y + 1.62 * scale;
   const hr = 0.15;
   let best: { zone: number; t: number } | null = null;
   {
@@ -140,7 +208,7 @@ export function rayHumanoid(o: Vec3, d: Vec3, x: number, z: number, yaw: number,
   const cy = Math.cos(yaw);
   const sy = Math.sin(yaw);
   const toLocal = (v: Vec3): Vec3 => [v[0] * cy - v[2] * sy, v[1], v[0] * sy + v[2] * cy];
-  const ol = toLocal([o[0] - x, o[1], o[2] - z]);
+  const ol = toLocal([o[0] - x, o[1] - y, o[2] - z]);
   const dl = toLocal(d);
   const zoneBox = (min: Vec3, max: Vec3, zone: number): void => {
     let tmin = 0;

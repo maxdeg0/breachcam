@@ -206,7 +206,7 @@ export class RemoteWorld {
       seenE.add(id);
       let t = this.enemies.get(id);
       if (!t) this.enemies.set(id, (t = new Track()));
-      t.push({ ts: m.ts, x: r[ES.X]!, y: 0, z: r[ES.Z]!, yaw: r[ES.YAW]!, pitch: 0, a: r[ES.STATE]!, b: r[ES.HP]! });
+      t.push({ ts: m.ts, x: r[ES.X]!, y: r[ES.Y]!, z: r[ES.Z]!, yaw: r[ES.YAW]!, pitch: 0, a: r[ES.STATE]!, b: r[ES.HP]! });
     }
     for (const id of this.players.keys()) if (!seenP.has(id)) this.players.delete(id);
     for (const id of this.enemies.keys()) if (!seenE.has(id)) this.enemies.delete(id);

@@ -1,4 +1,5 @@
 // Dark tactical lobby overlay: callsign, create/join/quick deploy, live roster, leaderboard.
+import { isMapId, MAP_LIST, MAPS } from '../../shared/map';
 import type { LobbyInfo, PlayerStats, ServerMsg } from '../../shared/protocol';
 import type { NetClient } from '../net/net';
 import { fetchLeaderboard, fetchMatches } from './api';
@@ -12,7 +13,10 @@ export class Lobby {
   room: Extract<ServerMsg, { t: 'lobby_state' }> | null = null;
   private readonly el: Record<string, HTMLElement> = {};
   onPlay: () => void = () => {};
+  /** The lobby backdrop should show this map (local selection, no room yet). */
+  onMapPreview: (id: string) => void = () => {};
   private queued: (() => void) | null = null;
+  private selected = 'safehouse';
   private pendingSince = 0;
   private online = false;
   private pendingQuick = false;
@@ -32,6 +36,8 @@ export class Lobby {
           <button class="btn primary big" id="l-play">PLAY NOW</button>
           <button class="btn" id="l-connect">CONNECT</button>
           <div class="profile hidden" id="l-profile"></div>
+          <h2>MAP <span class="sub">PICK ONE</span></h2>
+          <div class="maps" id="l-maps"></div>
           <h2>DEPLOY</h2>
           <button class="btn" id="l-create">CREATE ROOM</button>
           <div class="row" style="margin-top:8px"><input id="l-code" maxlength="5" placeholder="CODE" autocomplete="off" spellcheck="false" /><button class="btn" id="l-join" style="margin-top:0;width:110px">JOIN</button></div>
@@ -73,14 +79,26 @@ export class Lobby {
         // Create a fresh room so a single click always starts a match.
         this.pendingQuick = true;
         this.pendingSince = Date.now();
-        this.net.send({ t: 'lobby_create' });
+        this.net.send({ t: 'lobby_create', map: this.selected });
       });
     });
         this.el.name!.addEventListener('input', () => this.refreshButtons());
     this.el.name!.addEventListener('keydown', (e) => {
       if ((e as KeyboardEvent).key === 'Enter') this.el.connect!.click();
     });
-    click('create', () => this.whenOnline(() => this.net.send({ t: 'lobby_create' })));
+    this.el.maps!.innerHTML = MAP_LIST.map((m) => `<button class="map" data-map="${esc(m.id)}"><b>${esc(m.title.toUpperCase())}</b><span>${esc(m.description)}</span></button>`).join('');
+    this.el.maps!.addEventListener('click', (e) => {
+      const id = (e.target as HTMLElement).closest<HTMLElement>('.map')?.dataset.map;
+      if (!id || !isMapId(id)) return;
+      this.onGesture();
+      this.selected = id;
+      try { sessionStorage.setItem('breachcam.map', id); } catch { /* storage may be blocked */ }
+      this.paintMaps();
+      if (this.room && this.room.status === 'lobby' && this.room.hostId === this.net.pid) this.net.send({ t: 'lobby_setmap', map: id });
+      else if (this.room) this.setError('Only the room host can change the map.');
+      else this.onMapPreview(id);
+    });
+    click('create', () => this.whenOnline(() => this.net.send({ t: 'lobby_create', map: this.selected })));
     click('join', () => {
       const code = (this.el.code as HTMLInputElement).value.trim().toUpperCase();
       if (code.length !== 5) {
@@ -93,7 +111,7 @@ export class Lobby {
       this.whenOnline(() => {
         this.pendingQuick = true;
         this.pendingSince = Date.now();
-        this.net.send({ t: 'lobby_quickjoin' });
+        this.net.send({ t: 'lobby_quickjoin', map: this.selected });
       });
     });
     click('deploy', () => this.net.send({ t: 'lobby_start' }));
@@ -105,6 +123,7 @@ export class Lobby {
         this.whenOnline(() => this.net.send({ t: 'lobby_join', code }));
       }
     });
+    this.paintMaps();
     this.refreshButtons();
   }
 
@@ -138,6 +157,22 @@ export class Lobby {
   }
 
   defaultName = '';
+
+  /** Map used for the next room this client creates. */
+  get map(): string {
+    return this.selected;
+  }
+
+  set map(id: string) {
+    if (!isMapId(id)) return;
+    this.selected = id;
+    this.paintMaps();
+  }
+
+  private paintMaps(): void {
+    const current = this.room?.map ?? this.selected;
+    for (const b of this.el.maps!.querySelectorAll<HTMLElement>('.map')) b.classList.toggle('sel', b.dataset.map === current);
+  }
 
   show(v: boolean): void {
     if (v && this.timers.length) {
@@ -207,7 +242,10 @@ export class Lobby {
     this.room = m;
     this.setError('');
     this.el.roomcode!.textContent = m.code;
-    this.el.roster!.innerHTML = m.players
+    this.paintMaps();
+    this.el.roster!.innerHTML =
+      `<div class="op"><span class="n">MAP</span><span class="m">${esc((MAPS[m.map]?.title ?? m.map).toUpperCase())}</span></div>` +
+      m.players
       .map(
         (p) =>
           `<div class="op${p.id === m.hostId ? ' host' : ''}"><span class="n">${esc(p.username.toUpperCase())}</span><span class="m">${p.id === this.net.pid ? 'YOU · ' : ''}${p.ready ? 'READY' : 'STANDBY'}</span></div>`,
@@ -228,6 +266,7 @@ export class Lobby {
   /** The room was left (or the connection dropped). */
   clearRoom(): void {
     this.room = null;
+    this.paintMaps();
     this.el.roomcode!.textContent = '-----';
     this.el.roster!.innerHTML = '<div class="empty">Not in a room. Create one, join by code, or quick deploy.</div>';
     this.refreshButtons();
@@ -236,7 +275,7 @@ export class Lobby {
   updateList(lobbies: LobbyInfo[]): void {
     const open = lobbies.filter((l) => l.status === 'lobby');
     this.el.rooms!.innerHTML = open.length
-      ? open.map((l) => `<div class="room" data-code="${esc(l.room_code)}"><span><b>${esc(l.room_code)}</b> · ${esc(l.host_name.toUpperCase())}</span><span>${l.player_count}/${l.max_players}</span></div>`).join('')
+      ? open.map((l) => `<div class="room" data-code="${esc(l.room_code)}"><span><b>${esc(l.room_code)}</b> · ${esc(l.host_name.toUpperCase())}</span><span>${esc((MAPS[l.map_name]?.title ?? l.map_name).toUpperCase())} · ${l.player_count}/${l.max_players}</span></div>`).join('')
       : '<div class="empty">No open rooms.</div>';
   }
 

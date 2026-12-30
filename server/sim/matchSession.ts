@@ -13,7 +13,7 @@ import {
   PLAYER,
   WEAPON,
 } from '../../shared/constants.js';
-import { HIT_HEAD, HIT_TORSO, raycastBoxes, rayHumanoid, resolveCircle, segmentBlocked } from '../../shared/collision.js';
+import { HIT_HEAD, HIT_TORSO, groundAt, raycastBoxes, rayHumanoid, resolveCircle, segmentBlocked, STEP_H } from '../../shared/collision.js';
 import type { MapDef } from '../../shared/map.js';
 import { clamp, dist2D, wrapAngle, type Vec3 } from '../../shared/math.js';
 import { HOSTAGE_CODE, type ClientMsg, type HostageState, type ServerMsg, type Standing } from '../../shared/protocol.js';
@@ -56,6 +56,7 @@ export interface PlayerState {
 export interface Enemy {
   id: number;
   x: number;
+  y: number;
   z: number;
   yaw: number;
   hp: number;
@@ -64,6 +65,7 @@ export interface Enemy {
   seesTarget: boolean;
   hasLastSeen: boolean;
   lastSeenX: number;
+  lastSeenY: number;
   lastSeenZ: number;
   path: number[];
   patrol: number[];
@@ -84,7 +86,7 @@ export class MatchSession {
   readonly players = new Map<number, PlayerState>();
   readonly enemies: Enemy[] = [];
   readonly nav: Nav;
-  readonly hostage: { state: HostageState; by: number | null; progress: number; x: number; z: number };
+  readonly hostage: { state: HostageState; by: number | null; progress: number; x: number; y: number; z: number };
   readonly tickMs = 1000 / CONFIG.tickRate;
   phase: 'live' | 'outro' | 'done' = 'live';
   result: 'success' | 'failed' | null = null;
@@ -106,7 +108,7 @@ export class MatchSession {
       Object.assign(p, {
         spawnIndex: i,
         x: sp.pos[0],
-        y: 0,
+        y: sp.pos[1],
         z: sp.pos[2],
         yaw: sp.yaw,
         pitch: 0,
@@ -137,6 +139,7 @@ export class MatchSession {
       this.enemies.push({
         id: e + 1,
         x: def.pos[0],
+        y: def.pos[1],
         z: def.pos[2],
         yaw: def.yaw,
         hp: ENEMY.hp,
@@ -145,6 +148,7 @@ export class MatchSession {
         seesTarget: false,
         hasLastSeen: false,
         lastSeenX: def.pos[0],
+        lastSeenY: def.pos[1],
         lastSeenZ: def.pos[2],
         path: [],
         patrol: def.patrol,
@@ -157,7 +161,7 @@ export class MatchSession {
         alertUntil: 0,
       });
     }
-    this.hostage = { state: 'held', by: null, progress: 0, x: map.hostage.pos[0], z: map.hostage.pos[2] };
+    this.hostage = { state: 'held', by: null, progress: 0, x: map.hostage.pos[0], y: map.hostage.pos[1], z: map.hostage.pos[2] };
   }
 
   broadcast(msg: ServerMsg): void {
@@ -169,6 +173,7 @@ export class MatchSession {
     if (p.dead || this.phase !== 'live') return;
     const dt = clamp((now - p.lastStateAt) / 1000, 0.02, 0.5);
     const claimed = { x: clamp(m.p[0], this.map.bounds.minX, this.map.bounds.maxX), z: clamp(m.p[2], this.map.bounds.minZ, this.map.bounds.maxZ) };
+    let y = clamp(m.p[1], 0, 40);
     if (p.lastStateAt > 0) {
       const max = p.flags & F_CROUCH ? PLAYER.crouch : p.flags & F_SPRINT ? PLAYER.sprint : PLAYER.walk;
       const dx = claimed.x - p.x;
@@ -179,14 +184,22 @@ export class MatchSession {
         claimed.x = p.x + (dx / d) * allowed;
         claimed.z = p.z + (dz / d) * allowed;
       }
+      // vertical: no faster than a sprint up the steepest stairs, no faster than a fall
+      y = p.y + clamp(y - p.y, -(14 * dt + 0.3), 5.5 * dt + 0.12);
     }
-    resolveCircle(claimed, PLAYER.radius, 0.1, 1.7, this.map.colliders);
-    if (Math.hypot(claimed.x - m.p[0], claimed.z - m.p[2]) > PLAYER.posTolerance) {
-      this.send(p.id, { t: 'correct', p: [claimed.x, 0, claimed.z], yaw: p.yaw });
+    // walls on whatever level the operator is on, then the floor/stair tread under the claimed spot.
+    // The support is looked up from the higher of the old and the new height, so nobody can sink
+    // through the slab they were standing on by claiming a lower y in one step.
+    const support = (): number => groundAt(claimed.x, claimed.z, PLAYER.radius * 0.55, Math.max(y, p.y) + STEP_H, this.map.colliders);
+    if (y < support()) y = support();
+    resolveCircle(claimed, PLAYER.radius, y + STEP_H, y + PLAYER.height, this.map.colliders);
+    if (y < support()) y = support();
+    if (Math.hypot(claimed.x - m.p[0], claimed.z - m.p[2]) > PLAYER.posTolerance || Math.abs(y - m.p[1]) > 0.4) {
+      this.send(p.id, { t: 'correct', p: [claimed.x, r3(y), claimed.z], yaw: p.yaw });
     }
     p.x = claimed.x;
+    p.y = y;
     p.z = claimed.z;
-    p.y = 0;
     p.yaw = wrapAngle(m.yaw);
     p.pitch = clamp(m.pitch, -1.48, 1.48);
     p.flags = m.f & ~F_DEAD;
@@ -204,8 +217,8 @@ export class MatchSession {
     p.shotsFired++;
 
     let o: Vec3 = [m.o[0], m.o[1], m.o[2]];
-    if (Math.hypot(o[0] - p.x, o[2] - p.z) > PLAYER.originTolerance || o[1] < 0.2 || o[1] > 2.2) {
-      o = [p.x, p.flags & F_CROUCH ? PLAYER.crouchEye : PLAYER.eye, p.z];
+    if (Math.hypot(o[0] - p.x, o[2] - p.z) > PLAYER.originTolerance || o[1] - p.y < 0.2 || o[1] - p.y > 2.2) {
+      o = [p.x, p.y + (p.flags & F_CROUCH ? PLAYER.crouchEye : PLAYER.eye), p.z];
     }
     const d: Vec3 = [m.d[0] / len, m.d[1] / len, m.d[2] / len];
     const world = raycastBoxes(o, d, this.map.colliders, 120);
@@ -214,7 +227,7 @@ export class MatchSession {
     let zone = -1;
     for (const e of this.enemies) {
       if (e.state === S.DEAD) continue;
-      const h = rayHumanoid(o, d, e.x, e.z, e.yaw, bestT);
+      const h = rayHumanoid(o, d, e.x, e.y, e.z, e.yaw, bestT);
       if (h) {
         bestT = h.t;
         victim = e;
@@ -236,7 +249,7 @@ export class MatchSession {
         p.kills++;
         this.repo.addKill(this.matchId, p.id);
       } else {
-        alertEnemy(this, victim, p.x, p.z, now);
+        alertEnemy(this, victim, p.x, p.y, p.z, now);
       }
     } else {
       hit = world ? { k: 'world', p: point } : { k: 'none' };
@@ -247,7 +260,7 @@ export class MatchSession {
     }
     for (const e of this.enemies) {
       if (e.state === S.PATROL || e.state === S.IDLE) {
-        if (dist2D(e.x, e.z, p.x, p.z) <= ENEMY.hearRange) alertEnemy(this, e, p.x, p.z, now);
+        if (dist2D(e.x, e.z, p.x, p.z) <= ENEMY.hearRange) alertEnemy(this, e, p.x, p.y, p.z, now);
       }
     }
   }
@@ -263,8 +276,11 @@ export class MatchSession {
   handleInteract(p: PlayerState): void {
     const h = this.hostage;
     if (this.phase !== 'live' || p.dead || h.state !== 'held') return;
-    if (dist2D(p.x, p.z, h.x, h.z) > HOSTAGE.range) return;
-    if (segmentBlocked([p.x, 1.2, p.z], [h.x, 0.9, h.z], this.map.colliders)) return;
+    if (dist2D(p.x, p.z, h.x, h.z) > HOSTAGE.range || Math.abs(p.y - h.y) > 1.5) return;
+    // sight line to the hostage, stopping short of the chair they are tied to
+    const len = Math.hypot(h.x - p.x, h.z - p.z);
+    const k = Math.max(0, 1 - 0.5 / Math.max(len, 1e-3));
+    if (segmentBlocked([p.x, p.y + 1.2, p.z], [p.x + (h.x - p.x) * k, h.y + 0.9, p.z + (h.z - p.z) * k], this.map.colliders)) return;
     h.state = 'securing';
     h.by = p.id;
     h.progress = 0;
@@ -321,7 +337,7 @@ export class MatchSession {
       const h = this.hostage;
       if (h.state === 'securing') {
         const r = h.by !== null ? this.players.get(h.by) : undefined;
-        if (!r || r.dead || !r.connected || dist2D(r.x, r.z, h.x, h.z) > HOSTAGE.range + 0.4) {
+        if (!r || r.dead || !r.connected || dist2D(r.x, r.z, h.x, h.z) > HOSTAGE.range + 0.4 || Math.abs(r.y - h.y) > 1.5) {
           h.state = 'held';
           h.by = null;
           h.progress = 0;
@@ -351,6 +367,7 @@ export class MatchSession {
     p.dead = false;
     p.hp = PLAYER.maxHp;
     p.x = sp.pos[0];
+    p.y = sp.pos[1];
     p.z = sp.pos[2];
     p.yaw = sp.yaw;
     p.pitch = 0;
@@ -358,7 +375,7 @@ export class MatchSession {
     p.reserve = WEAPON.reserve;
     p.lastStateAt = 0;
     p.flags &= ~F_RELOADING;
-    this.broadcast({ t: 'player_event', id: p.id, ev: 'respawn', pos: [sp.pos[0], 0, sp.pos[2]] });
+    this.broadcast({ t: 'player_event', id: p.id, ev: 'respawn', pos: [sp.pos[0], sp.pos[1], sp.pos[2]] });
   }
 
   private beginOutro(result: 'success' | 'failed', now: number): void {
@@ -425,9 +442,9 @@ export class MatchSession {
       if (!p.connected) continue;
       ps.push([p.id, r3(p.x), r3(p.y), r3(p.z), r3(p.yaw), r3(p.pitch), p.flags | (p.dead ? F_DEAD : 0), p.hp]);
     }
-    for (const e of this.enemies) es.push([e.id, r3(e.x), r3(e.z), r3(e.yaw), e.state, e.hp]);
+    for (const e of this.enemies) es.push([e.id, r3(e.x), r3(e.y), r3(e.z), r3(e.yaw), e.state, e.hp]);
     const h = this.hostage;
-    const hrow = [HOSTAGE_CODE[h.state], r3(h.progress), h.by ?? -1, h.x, h.z];
+    const hrow = [HOSTAGE_CODE[h.state], r3(h.progress), h.by ?? -1, h.x, h.y, h.z];
     const n = ++this.snapSeq;
     for (const p of this.players.values()) {
       if (!p.connected) continue;

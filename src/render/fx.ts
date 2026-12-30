@@ -14,6 +14,7 @@ interface Tracer {
 }
 interface Shell {
   mesh: THREE.Mesh;
+  floorY: number;
   vel: THREE.Vector3;
   spin: THREE.Vector3;
   life: number;
@@ -124,7 +125,7 @@ export class Fx {
       const mesh = new THREE.Mesh(sg, brass);
       mesh.visible = false;
       scene.add(mesh);
-      this.shells.push({ mesh, vel: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0 });
+      this.shells.push({ mesh, floorY: 0, vel: new THREE.Vector3(), spin: new THREE.Vector3(), life: 0 });
     }
     const sm = smokeTexture();
     for (let i = 0; i < 14; i++) {
@@ -194,13 +195,37 @@ export class Fx {
     m.visible = true;
   }
 
-  shell(pos: THREE.Vector3, vel: THREE.Vector3): void {
+  shell(pos: THREE.Vector3, vel: THREE.Vector3, floorY = 0): void {
     const s = this.shells[this.shellIdx++ % this.shells.length]!;
     s.mesh.position.copy(pos);
     s.vel.copy(vel);
+    s.floorY = floorY;
     s.spin.set(Math.random() * 20 - 10, Math.random() * 20 - 10, Math.random() * 20 - 10);
     s.mesh.visible = true;
     s.life = 1.4;
+  }
+
+  /** Drop everything transient (level change). */
+  clear(): void {
+    for (const f of this.flashes) {
+      f.life = 0;
+      f.group.visible = false;
+    }
+    for (const l of this.lights) l.intensity = 0;
+    this.lightLife.fill(0);
+    for (const t of this.tracers) {
+      t.life = 0;
+      t.mesh.visible = false;
+    }
+    for (const m of this.decals) m.visible = false;
+    for (const sh of this.shells) {
+      sh.life = 0;
+      sh.mesh.visible = false;
+    }
+    for (const p of this.puffs) {
+      p.life = 0;
+      p.sprite.visible = false;
+    }
   }
 
   update(dt: number): void {
@@ -244,8 +269,8 @@ export class Fx {
       s.life -= dt;
       s.vel.y -= 9.8 * dt;
       s.mesh.position.addScaledVector(s.vel, dt);
-      if (s.mesh.position.y < 0.012) {
-        s.mesh.position.y = 0.012;
+      if (s.mesh.position.y < s.floorY + 0.012) {
+        s.mesh.position.y = s.floorY + 0.012;
         s.vel.y = Math.abs(s.vel.y) * 0.3;
         s.vel.x *= 0.5;
         s.vel.z *= 0.5;

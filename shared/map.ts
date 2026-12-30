@@ -1,9 +1,39 @@
-// BREACHCAM level data: "compound_v1".
-// Single source of truth for BOTH the renderer (meshes) and the server (collision, LOS, hitscan, AI).
-// Coordinates: Y up, metres. Rooms are interior rectangles; walls sit on the boundary lines.
+// BREACHCAM level data types + the map registry.
+// Every map is plain data (boxes, props, lights, nav nodes, decor) that is the single source of truth
+// for BOTH the renderer (meshes) and the server (collision, line of sight, hitscan, AI, movement
+// validation). Coordinates: Y up, metres. Walls sit on the lines they are given; see mapkit.ts for
+// the builder the hand-designed maps are written with.
 import type { Vec3 } from './math.js';
+import { COMPOUND_V1 } from './maps/compound_v1.js';
+import { SAFEHOUSE } from './maps/safehouse.js';
+import { WAREHOUSE } from './maps/warehouse.js';
+import { COMPOUND } from './maps/compound.js';
 
-export type MatId = 'tile' | 'plaster' | 'concrete' | 'wood' | 'boards' | 'crate' | 'metal';
+
+export type MatId =
+  | 'tile'
+  | 'plaster'
+  | 'concrete'
+  | 'wood'
+  | 'boards'
+  | 'crate'
+  | 'metal'
+  | 'carpet'
+  | 'ceil'
+  | 'corrugated'
+  | 'cladding'
+  | 'roof'
+  | 'brick'
+  | 'asphalt'
+  | 'dirt'
+  | 'grate'
+  | 'rail'
+  | 'fence'
+  | 'plank'
+  | 'stone';
+
+/** What a box is, so the renderer knows which faces can never be seen. */
+export type BoxTag = 'wall' | 'floor' | 'slab' | 'roof' | 'stair' | 'rail' | 'block';
 
 export interface Box {
   min: Vec3;
@@ -12,16 +42,27 @@ export interface Box {
   mat: MatId;
   /** Material of the -X / -Z faces (defaults to `mat`). */
   matNeg?: MatId;
-  /** Optional lower-wall material (0..WAINSCOT_H) on the positive side. */
+  matTop?: MatId;
+  matBottom?: MatId;
+  /** Optional lower-wall material (0..WAINSCOT_H above `wainscotY`) on the positive side. */
   wainscot?: MatId;
   /** Optional lower-wall material on the negative side. */
   wainscotNeg?: MatId;
+  /** Height of the floor line the wainscot band starts from (default 0). */
+  wainscotY?: number;
   collide: boolean;
+  tag?: BoxTag;
+  /** Free-standing wall: its top face can be seen. */
+  cap?: boolean;
+  /** Collider only: not drawn (railings, whose look comes from decor). */
+  hidden?: boolean;
 }
 
 export interface DoorDef {
   x: number;
   z: number;
+  /** Floor height the door stands on. */
+  y: number;
   /** Direction the wall runs: 'x' = wall along X (door normal along Z). */
   axis: 'x' | 'z';
   width: number;
@@ -62,7 +103,30 @@ export type PropKind =
   | 'totes'
   | 'generator'
   | 'workbench'
-  | 'sandbags';
+  | 'sandbags'
+  // procedural set dressing
+  | 'fridge'
+  | 'stove'
+  | 'tub'
+  | 'washer'
+  | 'safe'
+  | 'serverrack'
+  | 'tv'
+  | 'floorlamp'
+  | 'plant'
+  | 'locker'
+  | 'bunk'
+  | 'dumpster'
+  | 'tires'
+  | 'acunit'
+  | 'cone'
+  | 'tank'
+  | 'floodlight'
+  | 'sedan'
+  | 'pickup'
+  | 'van'
+  | 'truck'
+  | 'suv';
 
 export interface PropDef {
   kind: PropKind;
@@ -72,7 +136,15 @@ export interface PropDef {
   d: number; // size along Z
   h: number;
   y0?: number; // stacking height
+  /** Quarter turns (0..3) for props whose look depends on which way they face. */
+  rot?: number;
+  /** Paint / accent colour (vehicles, lockers). */
+  color?: number;
+  /** False = visual only, no collider. */
+  solid?: boolean;
 }
+
+export type LightKind = 'ceil' | 'bulb' | 'accent' | 'highbay' | 'street' | 'none';
 
 export interface LightDef {
   pos: Vec3;
@@ -81,17 +153,83 @@ export interface LightDef {
   intensity: number;
   /** 0 steady, 1 buzz, 2 dying. */
   flicker: 0 | 1 | 2;
+  /** Fixture look (default 'ceil': a caged fluorescent tube). */
+  kind?: LightKind;
+  /** High-bay lamps hang from this height on rods. */
+  hang?: number;
+  /** Street lamps: unit direction (x, z) of the arm the head hangs from. */
+  dir?: [number, number];
 }
 
 export interface NavNode {
   id: number;
   x: number;
   z: number;
+  /** Floor height at the node. */
+  y: number;
   links: number[];
+}
+
+export interface VBox {
+  min: Vec3;
+  max: Vec3;
+  mat: MatId;
+  /** Faces to leave out: any of 'top', 'bottom', 'sides'. */
+  skip?: string;
+}
+
+/** Visual-only dressing. Nothing here changes collision. */
+export type DecorDef =
+  | { kind: 'vboxes'; boxes: VBox[] }
+  | { kind: 'pipe'; x0: number; z0: number; x1: number; z1: number; y: number; r: number; hang?: number }
+  | { kind: 'clutter'; x: number; z: number; y?: number }
+  | { kind: 'carton'; x: number; y: number; z: number }
+  | { kind: 'ammo'; x: number; y: number; z: number; rot: number }
+  | { kind: 'accent'; pos: Vec3; color: number; intensity: number }
+  | { kind: 'finish'; x0: number; z0: number; x1: number; z1: number; y0?: number; y1?: number; floor?: MatId; ceil?: MatId }
+  | { kind: 'haze'; x: number; z: number; w: number; d: number; ys: number[]; color: number }
+  | { kind: 'window'; axis: 'x' | 'z'; x: number; z: number; y: number; w: number; h: number; t: number; floor?: number }
+  | { kind: 'rail'; x0: number; z0: number; x1: number; z1: number; y: number; h?: number }
+  | { kind: 'srail'; p0: Vec3; p1: Vec3; h: number }
+  | { kind: 'skylight'; x0: number; z0: number; x1: number; z1: number; y: number }
+  | { kind: 'sign'; text: string; x: number; y: number; z: number; axis: 'x' | 'z'; face: 1 | -1; w: number; h: number; color?: number }
+  | { kind: 'stripe'; x0: number; z0: number; x1: number; z1: number; y: number; color?: number }
+  | { kind: 'wire'; x0: number; z0: number; x1: number; z1: number; y: number }
+  | { kind: 'exfil'; x: number; y: number; z: number }
+  | { kind: 'bush'; x: number; z: number; s: number; y?: number }
+  | { kind: 'antenna'; x: number; y: number; z: number; h: number }
+  | { kind: 'glow'; x: number; y: number; z: number; r: number; color: number }
+  | { kind: 'spot'; x: number; y: number; z: number; yaw0: number; yaw1: number; speed: number; phase: number; pitch?: number };
+
+export interface MapTheme {
+  /** Draw the night sky dome (stars + moon). */
+  sky: boolean;
+  fog: number;
+  fogColor: number;
+  ambient: number;
+  ambientColor: number;
+  /** Moonlight: `dir` points from the ground toward the moon. */
+  moon?: { dir: Vec3; color: number; intensity: number };
+  /** Image-based reflection strength. */
+  env: number;
+  far: number;
+  /** Exposure multiplier applied on top of the bodycam auto-exposure. */
+  exposure: number;
+}
+
+export interface MapBounds {
+  minX: number;
+  maxX: number;
+  minZ: number;
+  maxZ: number;
 }
 
 export interface MapDef {
   name: string;
+  /** Display name + one-liner for the lobby. */
+  title: string;
+  description: string;
+  theme: MapTheme;
   boxes: Box[];
   colliders: Box[];
   doors: DoorDef[];
@@ -99,347 +237,35 @@ export interface MapDef {
   spawns: { pos: Vec3; yaw: number }[];
   enemies: { pos: Vec3; yaw: number; patrol: number[] }[];
   hostage: { pos: Vec3; yaw: number };
+  /** Exfil points for the mission layer (walkable, checked by `npm run test:maps`). */
+  extraction: Vec3[];
   lights: LightDef[];
   nav: NavNode[];
-  bounds: { minX: number; maxX: number; minZ: number; maxZ: number };
+  decor: DecorDef[];
+  bounds: MapBounds;
 }
 
-export const WALL_T = 0.2;
-export const WALL_H = 3.0;
-export const DOOR_H = 2.1;
-export const WAINSCOT_H = 1.35;
+// (the wall/door dimension constants live in mapkit.ts and are re-exported here)
+export { WALL_T, WALL_H, DOOR_H, WAINSCOT_H } from './mapkit.js';
+export { COMPOUND_V1 } from './maps/compound_v1.js';
 
-interface Opening {
-  c: number; // centre along the wall
-  w: number;
-  h: number; // opening height (WALL_H = full-height gap, no lintel)
-  door?: { open: number; swing: 1 | -1; hinge: 1 | -1 };
-}
-
-const boxes: Box[] = [];
-const doors: DoorDef[] = [];
-
-function wallX(
-  z: number,
-  x0: number,
-  x1: number,
-  mat: MatId,
-  matNeg: MatId,
-  openings: Opening[] = [],
-  wainscot?: MatId,
-  wainscotNeg?: MatId,
-): void {
-  const ops = [...openings].sort((a, b) => a.c - b.c);
-  let cur = x0;
-  const seg = (a: number, b: number, y0: number, y1: number): void => {
-    if (b - a > 1e-4 && y1 - y0 > 1e-4) {
-      boxes.push({
-        min: [a, y0, z - WALL_T / 2],
-        max: [b, y1, z + WALL_T / 2],
-        mat,
-        matNeg,
-        wainscot,
-        wainscotNeg,
-        collide: true,
-      });
-    }
-  };
-  for (const o of ops) {
-    const a = o.c - o.w / 2;
-    const b = o.c + o.w / 2;
-    seg(cur, a, 0, WALL_H);
-    if (o.h < WALL_H) seg(a, b, o.h, WALL_H);
-    if (o.door) doors.push({ x: o.c, z, axis: 'x', width: o.w, height: o.h, ...o.door });
-    cur = b;
-  }
-  seg(cur, x1, 0, WALL_H);
-}
-
-function wallZ(
-  x: number,
-  z0: number,
-  z1: number,
-  mat: MatId,
-  matNeg: MatId,
-  openings: Opening[] = [],
-  wainscot?: MatId,
-  wainscotNeg?: MatId,
-): void {
-  const ops = [...openings].sort((a, b) => a.c - b.c);
-  let cur = z0;
-  const seg = (a: number, b: number, y0: number, y1: number): void => {
-    if (b - a > 1e-4 && y1 - y0 > 1e-4) {
-      boxes.push({
-        min: [x - WALL_T / 2, y0, a],
-        max: [x + WALL_T / 2, y1, b],
-        mat,
-        matNeg,
-        wainscot,
-        wainscotNeg,
-        collide: true,
-      });
-    }
-  };
-  for (const o of ops) {
-    const a = o.c - o.w / 2;
-    const b = o.c + o.w / 2;
-    seg(cur, a, 0, WALL_H);
-    if (o.h < WALL_H) seg(a, b, o.h, WALL_H);
-    if (o.door) doors.push({ x, z: o.c, axis: 'z', width: o.w, height: o.h, ...o.door });
-    cur = b;
-  }
-  seg(cur, z1, 0, WALL_H);
-}
-
-function room(x0: number, z0: number, x1: number, z1: number, floor: MatId, ceil: MatId): void {
-  boxes.push({ min: [x0, -0.2, z0], max: [x1, 0, z1], mat: floor, collide: false });
-  boxes.push({ min: [x0, WALL_H, z0], max: [x1, WALL_H + 0.2, z1], mat: ceil, collide: false });
-}
-
-const door = (c: number, w: number, open: number, swing: 1 | -1, hinge: 1 | -1): Opening => ({
-  c,
-  w,
-  h: DOOR_H,
-  door: { open, swing, hinge },
-});
-
-// ---------------------------------------------------------------- rooms
-room(-2, 2, 2, 14, 'tile', 'plaster'); // entry corridor (tiled)
-room(-12, -2, 12, 2, 'boards', 'plaster'); // apartment hallway
-room(-1, -8, 1.5, -2, 'boards', 'plaster'); // passage to the warehouse
-room(-12, -8, -7, -2, 'tile', 'concrete'); // bathroom
-room(-7, -8, -1, -2, 'boards', 'plaster'); // living room
-room(1.5, -8, 7, -2, 'boards', 'plaster'); // bedroom
-room(7, -8, 12, -2, 'tile', 'plaster'); // kitchen
-room(-12, 2, -5, 8, 'concrete', 'concrete'); // utility room
-room(5, 2, 12, 8, 'boards', 'plaster'); // office
-room(-9, -20, 12, -8, 'concrete', 'concrete'); // warehouse (hostage)
-
-// ---------------------------------------------------------------- walls (mat = +side, matNeg = -side)
-// Entry corridor: tiled wainscot on the corridor side.
-wallX(14, -2, 2, 'plaster', 'plaster', [], undefined, 'tile');
-wallZ(-2, 2, 14, 'plaster', 'plaster', [], 'tile', undefined);
-wallZ(2, 2, 14, 'plaster', 'plaster', [], undefined, 'tile');
-// Hallway south wall (utility door + office door), hallway is on the -Z side.
-wallX(2, -12, -2, 'concrete', 'plaster', [door(-8, 1.0, 1.8, 1, 1)]);
-wallX(2, 2, 12, 'plaster', 'plaster', [door(8, 1.0, 1.75, 1, -1)]);
-// Hallway north wall: bathroom (tile) | living | bedroom | kitchen.
-wallX(-2, -12, -7, 'plaster', 'tile', [door(-9.5, 1.0, 1.7, -1, 1)]);
-wallX(-2, -7, -1, 'plaster', 'plaster', [door(-4, 1.1, 1.85, -1, -1)]);
-wallX(-2, 1.5, 12, 'plaster', 'plaster', [door(4.25, 1.0, 1.8, -1, 1), door(9.5, 1.0, 1.55, -1, -1)]);
-// Warehouse south wall (two doors: passage + kitchen).
-wallX(-8, -12, -7, 'tile', 'concrete');
-wallX(-8, -7, 12, 'plaster', 'concrete', [door(0.25, 1.3, 1.9, -1, 1), door(9.5, 1.0, 1.8, -1, -1)]);
-// Warehouse north / west / east.
-wallX(-20, -9, 12, 'concrete', 'concrete');
-wallZ(-9, -20, -8, 'concrete', 'concrete');
-wallZ(12, -20, -8, 'concrete', 'concrete');
-// Outer west / east walls (split so each room sees its own material).
-wallZ(-12, -8, -2, 'tile', 'plaster');
-wallZ(-12, -2, 2, 'plaster', 'plaster');
-wallZ(-12, 2, 8, 'concrete', 'concrete');
-wallZ(12, -8, -2, 'plaster', 'plaster');
-wallZ(12, -2, 2, 'plaster', 'plaster');
-wallZ(12, 2, 8, 'plaster', 'plaster');
-// Interior partitions.
-wallZ(-7, -8, -2, 'plaster', 'tile');
-wallZ(-1, -8, -2, 'plaster', 'plaster');
-wallZ(1.5, -8, -2, 'plaster', 'plaster');
-wallZ(7, -8, -2, 'plaster', 'plaster');
-wallZ(-5, 2, 8, 'concrete', 'concrete');
-wallZ(5, 2, 8, 'plaster', 'plaster');
-wallX(8, -12, -5, 'concrete', 'concrete');
-wallX(8, 5, 12, 'plaster', 'plaster');
-
-// ---------------------------------------------------------------- props (axis-aligned, also colliders)
-const P = (kind: PropKind, x: number, z: number, w: number, d: number, h: number, y0 = 0): PropDef => ({
-  kind,
-  x,
-  z,
-  w,
-  d,
-  h,
-  y0,
-});
-
-const props: PropDef[] = [
-  // entry corridor + hallway cover
-  P('crate', -1.45, 6.2, 0.8, 0.8, 0.8),
-  P('crate', 1.5, 9.4, 0.7, 0.7, 0.6),
-  P('crate', -6.0, -1.2, 1.0, 0.8, 1.0),
-  P('cabinet', 6.3, 1.55, 1.4, 0.5, 1.0),
-  // living room
-  P('sofa', -6.45, -5.2, 0.9, 2.1, 0.8),
-  P('table', -4.9, -5.2, 0.7, 1.2, 0.42),
-  P('cabinet', -4.0, -7.6, 1.8, 0.5, 0.55),
-  P('shelf', -1.35, -6.0, 0.4, 1.4, 2.0),
-  P('armchair', -5.9, -7.3, 0.8, 0.8, 0.8),
-  // bedroom
-  P('bed', 5.9, -6.6, 1.7, 2.1, 0.5),
-  P('cabinet', 1.9, -6.6, 0.6, 1.6, 2.0),
-  P('desk', 6.55, -3.4, 0.7, 1.4, 1.15), // desk + monitor
-  // kitchen
-  P('counter', 11.55, -5.0, 0.7, 4.4, 0.9),
-  P('table', 8.0, -5.0, 1.0, 1.4, 0.75),
-  P('cabinet', 7.45, -7.3, 0.7, 0.8, 1.9),
-  // bathroom
-  P('toilet', -11.4, -7.2, 0.45, 0.6, 0.45),
-  P('toilet', -11.4, -5.3, 0.45, 0.6, 0.45),
-  P('partition', -10.5, -6.25, 0.06, 1.7, 1.9),
-  P('partition', -11.2, -4.4, 1.5, 0.06, 1.9),
-  P('sink', -7.4, -4.0, 0.5, 1.2, 0.85),
-  // utility room
-  P('shelf', -11.6, 5.0, 0.5, 3.0, 2.0),
-  P('shelf', -8.5, 7.6, 3.0, 0.5, 2.0),
-  P('drum', -5.6, 3.2, 0.6, 0.6, 0.9),
-  P('drum', -5.6, 4.1, 0.6, 0.6, 0.9),
-  P('drum', -6.0, 7.3, 0.6, 0.6, 0.9),
-  P('cabinet', -11.5, 2.6, 0.7, 0.7, 0.9),
-  P('crate', -6.3, 5.6, 0.8, 0.8, 0.8),
-  // office
-  P('desk', 10.6, 5.2, 0.9, 1.8, 1.15), // desk + monitor
-  P('chair', 9.6, 5.2, 0.5, 0.5, 0.9),
-  P('cabinet', 11.6, 2.8, 0.6, 1.0, 1.3),
-  P('cabinet', 11.6, 3.9, 0.6, 1.0, 1.3),
-  P('shelf', 5.4, 6.6, 0.5, 2.0, 2.0),
-  // warehouse: the central lane (door -> hostage) and every AI nav line stay clear.
-  // wooden crates for cover
-  P('crate', -1.6, -10.6, 1.0, 1.0, 1.0),
-  P('crate', -1.6, -10.6, 0.9, 0.9, 0.9, 1.0),
-  P('crate', -2.7, -10.3, 1.0, 1.0, 0.8),
-  P('crate', 2.6, -11.0, 1.2, 1.0, 1.0),
-  P('crate', -6.5, -11.0, 1.4, 1.4, 1.4),
-  P('crate', -7.6, -12.3, 1.0, 1.0, 1.0),
-  P('crate', 6.5, -11.8, 1.0, 1.0, 1.0),
-  P('crate', 10.8, -13.5, 1.2, 1.2, 1.2),
-  P('crate', 10.9, -15.0, 1.0, 1.0, 0.9),
-  P('crate', -0.6, -18.7, 1.2, 1.2, 1.2),
-  P('crate', 1.0, -19.1, 1.0, 1.0, 1.0),
-  P('crate', 2.3, -18.6, 1.0, 1.0, 1.4),
-  // two full-scale hero shipping containers
-  P('container', -6.2, -17.0, 1.74, 4.4, 2.3),
-  P('container', 7.4, -17.9, 4.4, 1.74, 2.3),
-  // steel racks along the walls
-  P('rack', -5.0, -19.6, 5.0, 0.7, 2.4),
-  P('rack', 6.0, -19.6, 5.0, 0.7, 2.4),
-  P('rack', -8.6, -13.2, 0.7, 5.0, 2.4),
-  // handling equipment
-  P('forklift', 4.6, -10.4, 1.2, 2.3, 2.0),
-  P('palletjack', -2.4, -12.3, 0.6, 1.5, 1.2),
-  P('pallet', -3.8, -9.0, 1.2, 1.0, 0.45),
-  P('pallet', 11.2, -9.3, 1.2, 1.0, 0.45),
-  // stock
-  P('boxstack', -8.3, -9.3, 0.9, 0.8, 1.1),
-  P('boxstack', 2.2, -9.2, 0.9, 0.8, 1.1),
-  P('ammocrate', -3.95, -10.2, 1.0, 0.7, 0.6),
-  P('ammocrate', 3.6, -12.3, 1.0, 0.7, 0.6),
-  P('ammocrate', -6.5, -11.0, 1.0, 0.7, 0.6, 1.4),
-  P('ammocrate', 10.8, -13.5, 1.0, 0.7, 0.6, 1.2),
-  P('ammocrate', -8.4, -17.2, 1.0, 0.7, 0.6),
-  P('drum', 11.3, -11.0, 0.6, 0.6, 0.9),
-  P('drum', 11.3, -11.75, 0.6, 0.6, 0.9),
-  P('drum', 10.55, -11.4, 0.6, 0.6, 0.9),
-  P('totes', 11.5, -12.6, 0.6, 0.45, 0.9),
-  P('barrier', 6.0, -8.75, 2.0, 0.6, 0.8),
-  P('generator', -8.3, -18.9, 1.4, 0.8, 1.1),
-  P('workbench', 11.55, -17.6, 0.7, 1.6, 0.95),
-  P('sandbags', -2.3, -15.0, 2.2, 0.6, 0.9),
-  // hostage chair
-  P('chair', 1.0, -16.8, 0.5, 0.5, 0.9),
-];
-
-const colliders: Box[] = [
-  ...boxes.filter((b) => b.collide),
-  ...props.map(
-    (p): Box => ({
-      min: [p.x - p.w / 2, p.y0 ?? 0, p.z - p.d / 2],
-      max: [p.x + p.w / 2, (p.y0 ?? 0) + p.h, p.z + p.d / 2],
-      mat: 'wood',
-      collide: true,
-    }),
-  ),
-];
-
-// ---------------------------------------------------------------- lights (practical fixtures)
-const lights: LightDef[] = [
-  { pos: [0, 2.9, 11.5], color: 0xcfe0ff, intensity: 3.2, flicker: 0 },
-  { pos: [0, 2.9, 6.5], color: 0xcfe0ff, intensity: 3.2, flicker: 2 },
-  { pos: [0.25, 2.9, 0], color: 0xd8e4ff, intensity: 2.8, flicker: 1 },
-  { pos: [-8, 2.9, 0], color: 0xffd9a8, intensity: 2.3, flicker: 0 },
-  { pos: [8, 2.9, 0], color: 0xd8e4ff, intensity: 2.8, flicker: 2 },
-  { pos: [0.25, 2.9, -5], color: 0xd8e4ff, intensity: 2.3, flicker: 2 },
-  { pos: [-4, 2.9, -5], color: 0xffc890, intensity: 2.8, flicker: 0 },
-  { pos: [4.25, 2.9, -5], color: 0xffc890, intensity: 1.5, flicker: 1 },
-  { pos: [9.5, 2.9, -5], color: 0xdfe8ff, intensity: 2.3, flicker: 1 },
-  { pos: [-9.5, 2.9, -5], color: 0xcfe8ff, intensity: 1.9, flicker: 2 },
-  { pos: [-8.5, 2.9, 5], color: 0xffe2b8, intensity: 1.9, flicker: 0 },
-  { pos: [8.5, 2.9, 5], color: 0xffe2b8, intensity: 2.3, flicker: 1 },
-  { pos: [1, 2.9, -15.6], color: 0xfff0d0, intensity: 6, flicker: 0 },
-  { pos: [-5, 2.9, -12], color: 0xd8e4ff, intensity: 1.9, flicker: 1 },
-  { pos: [8, 2.9, -17], color: 0xd8e4ff, intensity: 1.9, flicker: 2 },
-];
-
-// ---------------------------------------------------------------- navigation graph (AI waypoints)
-const N = (id: number, x: number, z: number, links: number[]): NavNode => ({ id, x, z, links });
-const nav: NavNode[] = [
-  N(0, 0, 12, [1]),
-  N(1, 0, 7, [0, 2]),
-  N(2, 0, 1, [1, 3, 5, 7, 11, 22]),
-  N(3, -8, 0, [2, 4, 9, 24]),
-  N(4, -11, 0, [3]),
-  N(5, 8, 0, [2, 6, 18, 26]),
-  N(6, 11, 0, [5]),
-  N(7, -4, -1.5, [2, 8]),
-  N(8, -4, -4.5, [7]),
-  N(9, -9.5, -1.5, [3, 10]),
-  N(10, -9.5, -4.5, [9]),
-  N(11, 0.25, -4, [2, 12]),
-  N(12, 0.25, -7.2, [11, 13]),
-  N(13, 0.25, -9.2, [12, 14]),
-  N(14, 0.5, -13, [13, 15, 16, 17]),
-  N(15, 1, -15.2, [14]),
-  N(16, -5, -14, [14]),
-  N(17, 8, -14, [14, 21]),
-  N(18, 9.5, -1.5, [5, 19]),
-  N(19, 9.5, -4.5, [18, 20]),
-  N(20, 9.5, -7.2, [19, 21]),
-  N(21, 9.5, -9.5, [20, 17]),
-  N(22, 4.25, -1.5, [2, 23]),
-  N(23, 4.25, -4.5, [22]),
-  N(24, -8, 1.5, [3, 25]),
-  N(25, -8.5, 5, [24]),
-  N(26, 8, 1.5, [5, 27]),
-  N(27, 8.5, 5, [26]),
-];
-
-export const COMPOUND_V1: MapDef = {
-  name: 'compound_v1',
-  boxes,
-  colliders,
-  doors,
-  props,
-  // Both spawns look straight down the tiled corridor, through the hallway and the
-  // passage to the warehouse door: one long sightline shared by every operator.
-  spawns: [
-    { pos: [-0.9, 0, 12.6], yaw: 0 },
-    { pos: [0.9, 0, 12.6], yaw: 0 },
-    { pos: [-0.9, 0, 13.4], yaw: 0 },
-    { pos: [0.9, 0, 13.4], yaw: 0 },
-  ],
-  enemies: [
-    { pos: [0.5, 0, -13], yaw: Math.PI, patrol: [14, 16, 14, 15] },
-    { pos: [8, 0, -14], yaw: Math.PI, patrol: [17, 21, 17, 14] },
-    { pos: [-4, 0, -4.5], yaw: 0, patrol: [8, 7] },
-    { pos: [1.8, 0, -17.2], yaw: Math.PI, patrol: [15, 14] },
-    { pos: [7, 0, 0], yaw: -Math.PI / 2, patrol: [5, 6] },
-    { pos: [9.5, 0, -4.5], yaw: Math.PI, patrol: [19, 18] },
-    { pos: [-8.5, 0, 5], yaw: 0, patrol: [25, 24] },
-    { pos: [8.5, 0, 5], yaw: 0, patrol: [27, 26] },
-  ],
-  hostage: { pos: [1, 0, -16.8], yaw: Math.PI },
-  lights,
-  nav,
-  bounds: { minX: -12.4, maxX: 12.4, minZ: -20.4, maxZ: 14.4 },
+/** Every playable map, by stable id. `compound_v1` is the original slice level. */
+export const MAPS: Record<string, MapDef> = {
+  compound_v1: COMPOUND_V1,
+  safehouse: SAFEHOUSE,
+  warehouse: WAREHOUSE,
+  compound: COMPOUND,
 };
 
-export const MAPS: Record<string, MapDef> = { compound_v1: COMPOUND_V1 };
+export const DEFAULT_MAP = 'compound_v1';
+
+export function isMapId(id: unknown): id is string {
+  return typeof id === 'string' && Object.prototype.hasOwnProperty.call(MAPS, id);
+}
+
+/** Lobby list: playable maps in display order. */
+export const MAP_LIST: { id: string; title: string; description: string }[] = ['safehouse', 'warehouse', 'compound', 'compound_v1'].map((id) => ({
+  id,
+  title: MAPS[id]!.title,
+  description: MAPS[id]!.description,
+}));

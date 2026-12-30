@@ -58,6 +58,7 @@ const ERRORS: Record<string, string> = {
   RATE_LIMIT: 'Too many messages.',
   NOT_IN_ROOM: 'You are not in a room.',
   NOT_HOST: 'Only the room host can deploy.',
+  BAD_MAP: 'Unknown map.',
   ROOM_NOT_FOUND: 'No room with that code.',
   ROOM_FULL: 'That room is full.',
   ROOM_LOCKED: 'That match is already in progress.',
@@ -176,7 +177,7 @@ export class WsServer {
       return;
     }
     const p = c.player;
-    if (p && (m.t === 'lobby_create' || m.t === 'lobby_join' || m.t === 'lobby_leave' || m.t === 'lobby_start' || m.t === 'lobby_quickjoin' || m.t === 'lobby_return')) {
+    if (p && (m.t === 'lobby_create' || m.t === 'lobby_join' || m.t === 'lobby_leave' || m.t === 'lobby_start' || m.t === 'lobby_quickjoin' || m.t === 'lobby_setmap' || m.t === 'lobby_return')) {
       console.log('[session] ' + new Date().toISOString() + ' ' + p.username + ' ' + m.t + (p.roomCode ? ' room=' + p.roomCode : ''));
     }
     switch (m.t) {
@@ -195,8 +196,13 @@ export class WsServer {
       }
       case 'lobby_quickjoin':
         this.lobbies.leave(p);
-        this.lobbies.quickJoin(p);
+        this.lobbies.quickJoin(p, m.map);
         break;
+      case 'lobby_setmap': {
+        const err = this.lobbies.setMap(p, m.map);
+        if (err) this.error(c, err);
+        break;
+      }
       case 'lobby_leave':
         this.lobbies.leave(p);
         this.sendRaw(c, { t: 'lobby_left' });

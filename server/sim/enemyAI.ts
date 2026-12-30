@@ -1,7 +1,7 @@
 // Hostile AI: patrol → alert (heard something) → chase → attack, with line-of-sight
 // perception against the shared map colliders. Runs server-side at the sim tick rate.
 import { ENEMY, ENEMY_STATE as S, F_ADS, F_CROUCH, F_SPRINT, PLAYER } from '../../shared/constants.js';
-import { resolveCircle, segmentBlocked } from '../../shared/collision.js';
+import { groundAt, resolveCircle, segmentBlocked, STEP_H } from '../../shared/collision.js';
 import { clamp, damp, dirFromYawPitch, dist2D, lerpAngle, yawPitchTo, type Vec3 } from '../../shared/math.js';
 import type { Enemy, MatchSession, PlayerState } from './matchSession.js';
 
@@ -14,7 +14,10 @@ function stepToward(s: MatchSession, e: Enemy, tx: number, tz: number, speed: nu
   if (d < 1e-4) return;
   const step = Math.min(d, speed * dt);
   const q = { x: e.x + (dx / d) * step, z: e.z + (dz / d) * step };
-  resolveCircle(q, ENEMY_RADIUS, 0.1, 1.7, s.map.colliders);
+  resolveCircle(q, ENEMY_RADIUS, e.y + STEP_H, e.y + 1.7, s.map.colliders);
+  // follow stairs and floors; walking off a ledge drops to whatever is below
+  const g = groundAt(q.x, q.z, ENEMY_RADIUS * 0.55, e.y + STEP_H, s.map.colliders);
+  e.y = g >= e.y - STEP_H ? g : groundAt(q.x, q.z, ENEMY_RADIUS * 0.55, e.y, s.map.colliders);
   e.x = q.x;
   e.z = q.z;
   e.yaw = lerpAngle(e.yaw, Math.atan2(-dx, -dz), damp(9, dt));
@@ -23,7 +26,7 @@ function stepToward(s: MatchSession, e: Enemy, tx: number, tz: number, speed: nu
 function followPath(s: MatchSession, e: Enemy, speed: number, dt: number): boolean {
   while (e.path.length > 0) {
     const n = s.nav.node(e.path[0]!);
-    if (dist2D(e.x, e.z, n.x, n.z) < 0.25) e.path.shift();
+    if (dist2D(e.x, e.z, n.x, n.z) < 0.25 && Math.abs(e.y - n.y) < 0.6) e.path.shift();
     else {
       stepToward(s, e, n.x, n.z, speed, dt);
       return true;
@@ -33,13 +36,14 @@ function followPath(s: MatchSession, e: Enemy, speed: number, dt: number): boole
 }
 
 /** Send an enemy to investigate a position (gunshot, being shot at). */
-export function alertEnemy(s: MatchSession, e: Enemy, x: number, z: number, now: number): void {
+export function alertEnemy(s: MatchSession, e: Enemy, x: number, y: number, z: number, now: number): void {
   if (e.state === S.DEAD || e.state === S.ATTACK || e.state === S.CHASE) return;
   e.state = S.ALERT;
   e.alertUntil = now + 6000;
   e.lastSeenX = x;
+  e.lastSeenY = y;
   e.lastSeenZ = z;
-  e.path = s.nav.pathFrom(e.x, e.z, x, z);
+  e.path = s.nav.pathFrom(e.x, e.y, e.z, x, y, z);
 }
 
 function think(s: MatchSession, e: Enemy, now: number): void {
@@ -50,7 +54,7 @@ function think(s: MatchSession, e: Enemy, now: number): void {
     const d = dist2D(e.x, e.z, p.x, p.z);
     if (d > ENEMY.sightRange || d >= bestD) continue;
     const eye = p.flags & F_CROUCH ? PLAYER.crouchEye : PLAYER.eye;
-    if (segmentBlocked([e.x, ENEMY.eye, e.z], [p.x, eye, p.z], s.map.colliders)) continue;
+    if (segmentBlocked([e.x, e.y + ENEMY.eye, e.z], [p.x, p.y + eye, p.z], s.map.colliders)) continue;
     if (e.state === S.PATROL || e.state === S.IDLE) {
       const fx = -Math.sin(e.yaw);
       const fz = -Math.cos(e.yaw);
@@ -64,6 +68,7 @@ function think(s: MatchSession, e: Enemy, now: number): void {
   if (best) {
     e.targetId = best.id;
     e.lastSeenX = best.x;
+    e.lastSeenY = best.y;
     e.lastSeenZ = best.z;
     e.hasLastSeen = true;
     if (bestD <= ENEMY.attackRange) {
@@ -80,14 +85,14 @@ function think(s: MatchSession, e: Enemy, now: number): void {
     return;
   }
   if (e.state === S.CHASE) {
-    if (!e.hasLastSeen || dist2D(e.x, e.z, e.lastSeenX, e.lastSeenZ) < 1.2) {
+    if (!e.hasLastSeen || (dist2D(e.x, e.z, e.lastSeenX, e.lastSeenZ) < 1.2 && Math.abs(e.y - e.lastSeenY) < 0.6)) {
       e.state = S.ALERT;
       e.alertUntil = now + 4000;
       e.targetId = null;
       e.hasLastSeen = false;
       e.path.length = 0;
     } else if (e.path.length === 0) {
-      e.path = s.nav.pathFrom(e.x, e.z, e.lastSeenX, e.lastSeenZ);
+      e.path = s.nav.pathFrom(e.x, e.y, e.z, e.lastSeenX, e.lastSeenY, e.lastSeenZ);
     }
   } else if (e.state === S.ALERT && now >= e.alertUntil) {
     e.state = S.PATROL;
@@ -97,15 +102,16 @@ function think(s: MatchSession, e: Enemy, now: number): void {
 }
 
 function fireShot(s: MatchSession, e: Enemy, p: PlayerState): void {
-  const o: Vec3 = [e.x, 1.42, e.z];
-  const { yaw, pitch } = yawPitchTo(o, [p.x, p.flags & F_CROUCH ? 0.75 : 1.25, p.z]);
+  const o: Vec3 = [e.x, e.y + 1.42, e.z];
+  const aim: Vec3 = [p.x, p.y + (p.flags & F_CROUCH ? 0.75 : 1.25), p.z];
+  const { yaw, pitch } = yawPitchTo(o, aim);
   const d = dist2D(e.x, e.z, p.x, p.z);
   let chance = ENEMY.baseHit * (1 - d / 40);
   if (p.flags & F_CROUCH) chance *= 0.7;
   if (p.flags & F_SPRINT) chance *= 1.25;
   if (p.flags & F_ADS) chance *= 0.9;
   chance = clamp(chance, 0.05, ENEMY.maxHit);
-  const hit = Math.random() < chance;
+  const hit = Math.random() < chance && !segmentBlocked(o, aim, s.map.colliders); // floors and walls stop rounds
   const spread = hit ? 0.012 : 0.1;
   const dir = dirFromYawPitch(yaw + (Math.random() - 0.5) * 2 * spread, pitch + (Math.random() - 0.5) * spread);
   s.broadcast({ t: 'enemy_shot', eid: e.id, o, d: dir, hit: hit ? p.id : null });
@@ -125,7 +131,7 @@ export function tickEnemy(s: MatchSession, e: Enemy, now: number, dt: number): v
       if (e.path.length === 0) {
         e.patrolIdx = (e.patrolIdx + 1) % e.patrol.length;
         const n = s.nav.node(e.patrol[e.patrolIdx]!);
-        e.path = s.nav.pathFrom(e.x, e.z, n.x, n.z);
+        e.path = s.nav.pathFrom(e.x, e.y, e.z, n.x, n.y, n.z);
         e.waitUntil = now + 1500 + Math.random() * 2500;
         break;
       }
@@ -138,11 +144,15 @@ export function tickEnemy(s: MatchSession, e: Enemy, now: number, dt: number): v
     }
     case S.CHASE: {
       const p = e.targetId !== null ? s.players.get(e.targetId) : undefined;
-      if (e.seesTarget && p && !p.dead) {
+      if (e.seesTarget && p && !p.dead && Math.abs(p.y - e.y) < 0.6) {
+        // same level and in view: close in directly
         if (dist2D(e.x, e.z, p.x, p.z) > ENEMY.standOffRange) stepToward(s, e, p.x, p.z, ENEMY.speed, dt);
         else e.yaw = lerpAngle(e.yaw, Math.atan2(-(p.x - e.x), -(p.z - e.z)), damp(9, dt));
-      } else if (!followPath(s, e, ENEMY.speed, dt) && e.hasLastSeen) {
-        stepToward(s, e, e.lastSeenX, e.lastSeenZ, ENEMY.speed, dt);
+        e.path.length = 0;
+      } else {
+        // lost sight, or the target is on another floor: take the stairs
+        if (e.path.length === 0 && e.hasLastSeen) e.path = s.nav.pathFrom(e.x, e.y, e.z, e.lastSeenX, e.lastSeenY, e.lastSeenZ);
+        if (!followPath(s, e, ENEMY.speed, dt) && e.hasLastSeen && Math.abs(e.lastSeenY - e.y) < 0.6) stepToward(s, e, e.lastSeenX, e.lastSeenZ, ENEMY.speed, dt);
       }
       break;
     }

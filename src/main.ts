@@ -1,5 +1,6 @@
 // BREACHCAM client entry: wires lobby ↔ network ↔ game and owns the top-level UI flow.
 import './styles.css';
+import { isMapId } from '../shared/map';
 import type { ServerMsg } from '../shared/protocol';
 import { GameAudio } from './audio/audio';
 import { Input } from './core/input';
@@ -24,7 +25,16 @@ const hud = new Hud($('hud'));
 const lobby = new Lobby($('lobby'), net);
 const resultsEl = $('results');
 const pauseEl = $('pause');
-const game = new Game(canvas, net, input, audio, hud);
+// starting map: ?map=<id>, else the last one picked in this session, else the first new map
+let startMap = 'safehouse';
+try {
+  const savedMap = sessionStorage.getItem('breachcam.map');
+  if (isMapId(savedMap)) startMap = savedMap;
+} catch { /* storage may be blocked */}
+const urlMap = isMapId(params.get('map')) ? (params.get('map') as string) : null;
+if (urlMap) startMap = urlMap;
+const game = new Game(canvas, net, input, audio, hud, startMap);
+lobby.map = startMap;
 const touch = input.isTouch ? new TouchControls(input) : null;
 if (touch) {
   touch.enableDetection();
@@ -37,6 +47,8 @@ const autoRoom = params.get('room')?.trim().toUpperCase() || null;
 let wantAuto = params.get('autodeploy') === '1';
 let autoJoinPending = autoRoom !== null;
 let autoCreatePending = false;
+// ?map=<id> picks the map for rooms this client opens (an existing room keeps its own map)
+lobby.onMapPreview = (id) => game.setMap(id);
 
 lobby.onGesture = () => audio.resume();
 lobby.onConnect = (name) => net.connect(name);
@@ -50,6 +62,7 @@ net.onError = (message) => {
 };
 net.on('lobby_left', () => {
   lobby.clearRoom();
+  game.setMap(lobby.map);
   game.roomCode = '-----';
   game.opCount = 1;
   touch?.setRunning(false);
@@ -82,7 +95,7 @@ net.on('welcome', (m) => {
   lobby.setProfile(m.username, m.stats);
   void lobby.refreshBoard();
   if (autoJoinPending && autoRoom) net.send({ t: 'lobby_join', code: autoRoom });
-  else if (wantAuto) net.send({ t: 'lobby_quickjoin' });
+  else if (wantAuto) net.send({ t: 'lobby_quickjoin', ...(urlMap ? { map: urlMap } : {}) });
 });
 
 net.on('error', (m) => {
@@ -93,7 +106,7 @@ net.on('error', (m) => {
     // the requested room does not exist yet: create it with exactly that code
     autoJoinPending = false;
     autoCreatePending = true;
-    net.send({ t: 'lobby_create', code: autoRoom });
+    net.send({ t: 'lobby_create', code: autoRoom, ...(urlMap ? { map: urlMap } : {}) });
   }
 });
 
@@ -101,6 +114,7 @@ net.on('lobby_state', (m) => {
   autoJoinPending = false;
   autoCreatePending = false;
   lobby.update(m);
+  game.setMap(m.map); // the room's map is the room's backdrop (and the level the match will load)
   game.roomCode = m.code;
   game.opCount = m.players.length;
   if (m.status === 'lobby') {
