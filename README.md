@@ -8,7 +8,7 @@ A real-time tactical bodycam FPS that runs in your browser — with a 3-level so
 
 ## ▶ Play online
 
-**[Play BREACHCAM now](https://tractor-operate-win-episodes.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
+**[Play BREACHCAM now](https://technical-equipment-intention-immediately.trycloudflare.com)** on desktop or mobile (landscape mode is recommended on phones).
 
 The game assigns a callsign and connects automatically when the page loads. Click **MULTIPLAYER** for Quick Match, open rooms, and one-tap `?room=CODE` invite links (with AI operator bots that backfill empty slots), or click **PLAY MISSIONS** for the 3-level solo campaign.
 
