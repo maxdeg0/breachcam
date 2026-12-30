@@ -776,6 +776,44 @@ html.touch-device .hud-br { bottom: auto; top: 72px; }
 
 #touch-joy.sprinting { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,179,71,.25); }
 
+/* ------------------------------------------------------------------ map picker (temporary) */
+.maps {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+.map {
+  font-family: var(--mono);
+  text-align: left;
+  padding: 7px 8px;
+  color: var(--text);
+  background: rgba(255, 255, 255, 0.03);
+  border: 1px solid var(--line);
+  cursor: pointer;
+}
+.map b {
+  display: block;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+}
+.map span {
+  display: block;
+  margin-top: 3px;
+  font-size: 9.5px;
+  line-height: 1.35;
+  color: var(--dim);
+}
+.map:hover {
+  border-color: rgba(255, 179, 71, 0.5);
+}
+.map.sel {
+  border-color: var(--accent);
+  background: rgba(255, 179, 71, 0.09);
+}
+.map.sel b {
+  color: var(--accent);
+}
+
 /* ------------------------------------------------------------------ audio: settings, dialogs, radio subtitle */
 .head-actions {
   display: flex;
