@@ -11,6 +11,8 @@ export class TouchControls {
   private lookX = 0;
   private lookY = 0;
   private running = false;
+  private lastJoyTap = -1000;
+  private joySprint = false;
   onStart: () => void = () => {};
 
   constructor(private readonly input: Input) {
@@ -32,7 +34,7 @@ export class TouchControls {
     this.overlay.type = 'button';
     this.overlay.id = 'touch-start';
     this.overlay.className = 'hidden';
-    this.overlay.innerHTML = '<span class="touch-start-title">TAP TO START</span><span>Left joystick: move · Right side: drag to look</span><span>FIRE to shoot · RELOAD to change magazine</span>';
+    this.overlay.innerHTML = '<span class="touch-start-title">TAP TO START</span><span>Left joystick: move (double-tap and hold to sprint) · Right side: drag to look</span><span>FIRE to shoot · RELOAD to change magazine</span>';
     document.body.append(this.root, this.overlay);
     this.stick = this.root.querySelector('#touch-joy')!;
     this.knob = this.root.querySelector('#touch-knob')!;
@@ -52,6 +54,10 @@ export class TouchControls {
       e.preventDefault();
       if (this.joyId !== null) return;
       this.joyId = e.pointerId;
+      const now = performance.now();
+      this.joySprint = now - this.lastJoyTap < 350;
+      this.lastJoyTap = this.joySprint ? -1000 : now;
+      this.stick.classList.toggle('sprinting', this.joySprint);
       this.stick.setPointerCapture(e.pointerId);
       this.moveJoy(e);
     });
@@ -155,11 +161,13 @@ export class TouchControls {
     this.input.setTouchKey('KeyS', y > 0.3);
     this.input.setTouchKey('KeyA', x < -0.3);
     this.input.setTouchKey('KeyD', x > 0.3);
-    this.input.setTouchKey('ShiftLeft', y < -0.88);
+    this.input.setTouchKey('ShiftLeft', y < -0.88 || (this.joySprint && y < -0.3));
   }
 
   private resetJoy(): void {
     this.joyId = null;
+    this.joySprint = false;
+    this.stick.classList.remove('sprinting');
     this.knob.style.transform = 'translate(0, 0)';
     for (const k of ['KeyW', 'KeyA', 'KeyS', 'KeyD', 'ShiftLeft']) this.input.setTouchKey(k, false);
   }

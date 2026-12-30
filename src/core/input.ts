@@ -117,6 +117,11 @@ export class Input {
     this.touchButtons.clear();
   }
 
+  /** Clear one-shot input between simulation substeps. */
+  consumeStep(): void {
+    this.endFrame();
+  }
+
   endFrame(): void {
     this.hits.clear();
     this.mouseHits.clear();

@@ -955,8 +955,8 @@ export class Viewmodel {
     [this.kr, this.krv] = spring(this.kr, this.krv, 180, 18);
     this.jolt = Math.max(0, this.jolt - dt * 6);
 
-    this.swayX += (-s.dx * 0.00016 - this.swayX) * damp(9, dt);
-    this.swayY += (s.dy * 0.00016 - this.swayY) * damp(9, dt);
+    this.swayX += (-s.dx * 0.00010 - this.swayX) * damp(18, dt);
+    this.swayY += (s.dy * 0.00010 - this.swayY) * damp(18, dt);
     this.swayX = clamp(this.swayX, -0.035, 0.035);
     this.swayY = clamp(this.swayY, -0.03, 0.03);
 

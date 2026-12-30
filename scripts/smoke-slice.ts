@@ -210,11 +210,14 @@ async function main(): Promise<void> {
     check('remote yaw/flashlight flags replicate', !!seenByB && (seenByB[PS.FLAGS]! & 8) !== 0);
 
     // server-authoritative movement: a teleport is rejected
-    const before = b.row(wa.pid)![PS.Z]!;
+    const teleportRow = b.row(wa.pid)!;
+    const before = teleportRow[PS.Z]!;
+    // Send a stationary state immediately before the teleport to avoid timing drift from sleep().
+    a.send({ t: 'state', n: 9998, p: [teleportRow[PS.X]!, 0, before], yaw: wa1.yaw, pitch: 0, f: F_SPRINT });
     a.send({ t: 'state', n: 9999, p: [0, 0, -15], yaw: 0, pitch: 0, f: 0 });
     await sleep(300);
     const after = b.row(wa.pid)![PS.Z]!;
-    // last state was a sprint ~0.25 s ago, so the speed cap allows at most 5.6 * 0.25 * 1.35 + 0.25 ≈ 2.2 m
+    // the teleport follows the preceding sprint state immediately, so movement must remain tightly clamped
     check('teleport is clamped to the speed limit (+ correction sent)', after > 3 && before - after < 2.6 && a.corrections.length > 0, `z ${before.toFixed(2)} → ${after.toFixed(2)} (asked for -15), corrections=${a.corrections.length}`);
     wa1.n = 10000;
 

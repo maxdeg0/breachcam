@@ -27,7 +27,7 @@ This is a temporary Cloudflare quick-tunnel link and may change if the host rest
 |---|---|---|
 | Move | W A S D | Left virtual joystick |
 | Look / aim | Mouse (click to capture), right click to aim | Drag on the right side, AIM button |
-| Sprint | Shift | Push joystick fully forward |
+| Sprint | Shift | Double-tap joystick and hold, or push fully forward |
 | Fire | Left click | FIRE |
 | Reload | R | RELOAD |
 | Crouch / flashlight | C / F | CROUCH / LIGHT |

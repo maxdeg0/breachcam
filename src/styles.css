@@ -773,3 +773,5 @@ html.touch-device .hud-br { bottom: auto; top: 72px; }
   .touch-actions { grid-auto-rows: 44px; }
   .touch-actions button { height: 42px; }
 }
+
+#touch-joy.sprinting { border-color: var(--accent); box-shadow: 0 0 0 3px rgba(255,179,71,.25); }

@@ -15,9 +15,9 @@ export const PLAYER = {
   height: 1.8,
   eye: 1.62,
   crouchEye: 1.02,
-  walk: 3.2,
-  sprint: 5.6,
-  crouch: 1.8,
+  walk: 4.5,
+  sprint: 6.5,
+  crouch: 2.3,
   maxHp: 100,
   respawnMs: 5000,
   posTolerance: 0.3, // server correction threshold

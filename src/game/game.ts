@@ -29,7 +29,7 @@ const MOTES = 180;
 const GAIN: Partial<Record<TexId, number>> = { tile: 1.8, wood: 2.4, crate: 2.4, boards: 2.6 };
 /** Distances (m) of the haze billboards along the beam. */
 const HAZE_D = [1, 1.8, 2.8, 4, 5.5, 7.5, 10];
-const SENS = 0.0022;
+const SENS = 0.0031;
 const tmpA = new THREE.Vector3();
 const tmpB = new THREE.Vector3();
 const tmpC = new THREE.Vector3();
@@ -100,6 +100,7 @@ export class Game {
   private adsT = 0;
   private eyeY: number = PLAYER.eye;
   private stride = 0;
+  private sprintCam = 0;
   private moveAmt = 0;
   private speed = 0;
   private recoilPitch = 0;
@@ -495,7 +496,7 @@ export class Game {
     this.hp = me.hp;
 
     // look
-    const sens = SENS * (1 - 0.5 * this.adsT);
+    const sens = SENS * (1 - 0.35 * this.adsT);
     this.yaw = wrapAngle(this.yaw - inp.dx * sens);
     this.pitch = clamp(this.pitch - inp.dy * sens, -1.45, 1.45);
     // smoothed turn rate, in screen widths per second (drives the shutter blur)
@@ -523,7 +524,7 @@ export class Game {
       const f = (inp.down('KeyW') ? 1 : 0) - (inp.down('KeyS') ? 1 : 0);
       const s = (inp.down('KeyD') ? 1 : 0) - (inp.down('KeyA') ? 1 : 0);
       const moving = f !== 0 || s !== 0;
-      this.sprint = moving && f > 0 && inp.down('ShiftLeft') && !this.crouch && !wantAds;
+      this.sprint = moving && f > 0 && (inp.down('ShiftLeft') || inp.down('ShiftRight')) && !this.crouch && !wantAds;
       const speed = this.crouch ? PLAYER.crouch : this.sprint ? PLAYER.sprint : PLAYER.walk * (wantAds ? 0.6 : 1);
       let wx = -Math.sin(this.yaw) * f + Math.cos(this.yaw) * s;
       let wz = -Math.cos(this.yaw) * f - Math.sin(this.yaw) * s;
@@ -532,7 +533,7 @@ export class Game {
         wx /= len;
         wz /= len;
       }
-      const k = damp(moving ? 11 : 14, dt);
+      const k = damp(moving ? 24 : 28, dt);
       this.vel.x += (wx * speed - this.vel.x) * k;
       this.vel.z += (wz * speed - this.vel.z) * k;
       const p = { x: this.pos.x + this.vel.x * dt, z: this.pos.z + this.vel.z * dt };
@@ -543,15 +544,15 @@ export class Game {
       this.pos.x = p.x;
       this.pos.z = p.z;
       this.speed = moved / dt;
-      this.moveAmt += (Math.min(1, this.speed / PLAYER.walk) - this.moveAmt) * damp(8, dt);
-      const strideLen = this.sprint ? 1.15 : this.crouch ? 0.55 : 0.78;
+      this.moveAmt += (Math.min(1, this.speed / PLAYER.walk) - this.moveAmt) * damp(14, dt);
+      const strideLen = this.sprint ? 1.55 : this.crouch ? 0.65 : 1.15;
       const prev = this.stride;
       this.stride += (moved / strideLen) * Math.PI;
       if (Math.floor(this.stride / Math.PI) !== Math.floor(prev / Math.PI)) this.audio.step(this.sprint);
     } else {
       this.vel.set(0, 0, 0);
       this.speed = 0;
-      this.moveAmt += (0 - this.moveAmt) * damp(8, dt);
+      this.moveAmt += (0 - this.moveAmt) * damp(14, dt);
     }
 
     // weapon
@@ -560,7 +561,7 @@ export class Game {
       this.audio.click('light');
     }
     if (inp.hit('KeyR') && !this.dead) this.net.send({ t: 'reload' });
-    this.adsT += ((wantAds && !this.sprint ? 1 : 0) - this.adsT) * damp(13, dt);
+    this.adsT += ((wantAds && !this.sprint ? 1 : 0) - this.adsT) * damp(24, dt);
     this.fireCd = Math.max(0, this.fireCd - dt);
     if (inp.mouseDown(0) && !this.dead && !reloading) {
       if (this.ammo > 0) {
@@ -594,14 +595,15 @@ export class Game {
 
     // camera rig: stride bob + breathing + handheld noise + recoil
     const targetEye = this.dead ? 0.28 : this.crouch ? PLAYER.crouchEye : PLAYER.eye;
-    this.eyeY += (targetEye - this.eyeY) * damp(this.dead ? 5 : 10, dt);
-    this.recoilPitch -= this.recoilPitch * damp(7, dt);
-    this.recoilYaw -= this.recoilYaw * damp(7, dt);
+    this.eyeY += (targetEye - this.eyeY) * damp(this.dead ? 5 : 18, dt);
+    this.recoilPitch -= this.recoilPitch * damp(12, dt);
+    this.recoilYaw -= this.recoilYaw * damp(12, dt);
     this.shake = Math.max(0, this.shake - dt * 3.2);
     this.hurt = Math.max(0, this.hurt - dt * 1.4);
-    const bobK = this.moveAmt * (1 - 0.7 * this.adsT) * (this.sprint ? 1.7 : this.crouch ? 0.6 : 1);
-    const bobY = Math.sin(this.stride * 2) * 0.026 * bobK;
-    const bobX = Math.sin(this.stride) * 0.018 * bobK;
+    this.sprintCam += ((this.sprint ? 1 : 0) - this.sprintCam) * damp(12, dt);
+    const bobK = this.moveAmt * (1 - 0.7 * this.adsT) * (this.crouch ? 0.6 : 1 + 0.55 * this.sprintCam);
+    const bobY = -Math.cos(this.stride * 2) * 0.022 * bobK;
+    const bobX = Math.sin(this.stride) * 0.016 * bobK;
     // chest-mount motion: breathing (quicker after sprinting) plus slow, irregular postural sway
     this.exert += ((this.sprint && this.speed > 3 ? 1 : 0) - this.exert) * damp(0.45, dt);
     const br = Math.sin(time * (1.7 + 1.5 * this.exert));
@@ -617,17 +619,17 @@ export class Game {
     const cam = this.camera;
     cam.position.set(this.pos.x + rx * bobX, this.eyeY + bobY + breathe, this.pos.z + rz * bobX);
     cam.rotation.set(
-      clamp(this.pitch + this.recoilPitch + ny, -1.5, 1.5),
+      clamp(this.pitch + this.recoilPitch + ny - Math.cos(this.stride * 2) * 0.0035 * bobK, -1.5, 1.5),
       this.yaw + this.recoilYaw + nx,
-      -side * 0.006 + Math.sin(this.stride) * 0.007 * bobK + swayRoll + (this.dead ? 0.5 : 0),
+      -side * 0.004 + Math.sin(this.stride) * 0.005 * bobK + swayRoll + (this.dead ? 0.5 : 0),
     );
-    cam.fov = lerp(78, 55, this.adsT);
+    cam.fov = lerp(78 + 4 * this.sprintCam, 55, this.adsT);
     cam.updateProjectionMatrix();
     cam.updateMatrixWorld();
     const fwd = cam.getWorldDirection(tmpA);
 
     // flashlight (beam lags the view a touch), bounce estimate for the viewmodel fill light
-    this.beamDir.lerp(fwd, damp(16, dt)).normalize();
+    this.beamDir.lerp(fwd, damp(35, dt)).normalize();
     this.flashI += ((this.flashlightOn && !this.dead ? 1 : 0) - this.flashI) * damp(30, dt);
     const spot = this.spot;
     spot.intensity = FLASH_I * this.flashI;
@@ -824,9 +826,18 @@ export class Game {
 
   // ------------------------------------------------------------------ frame
   frame(dt: number, time: number): void {
-    dt = Math.min(dt, 0.05);
-    if (this.mode === 'match') this.updateMatch(dt, time);
-    else this.updateIdle(time);
+    dt = Math.min(Math.max(dt, 0), 0.25);
+    if (this.mode === 'match') {
+      if (dt <= 0.05) this.updateMatch(dt, time);
+      else {
+        // Low rendering rates must not slow the game itself down.
+        const count = Math.ceil(dt / 0.05);
+        for (let i = 0; i < count; i++) {
+          this.updateMatch(dt / count, time - dt + (dt * (i + 1)) / count);
+          this.input.consumeStep();
+        }
+      }
+    } else this.updateIdle(time);
     this.level.update(time, this.camera.position, this.pool);
     this.fx.update(dt);
     this.hud.update(dt);
