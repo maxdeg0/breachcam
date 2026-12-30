@@ -11,6 +11,9 @@ export class Lobby {
   onConnect: (callsign: string) => void = () => {};
   room: Extract<ServerMsg, { t: 'lobby_state' }> | null = null;
   private readonly el: Record<string, HTMLElement> = {};
+  onPlay: () => void = () => {};
+  private queued: (() => void) | null = null;
+  private pendingSince = 0;
   private online = false;
   private pendingQuick = false;
   private timers: number[] = [];
@@ -26,7 +29,8 @@ export class Lobby {
           <h2>OPERATOR</h2>
           <label for="l-name">CALLSIGN</label>
           <input id="l-name" maxlength="16" placeholder="VIPER" autocomplete="off" spellcheck="false" />
-          <button class="btn primary" id="l-connect">CONNECT</button>
+          <button class="btn primary big" id="l-play">PLAY NOW</button>
+          <button class="btn" id="l-connect">CONNECT</button>
           <div class="profile hidden" id="l-profile"></div>
           <h2>DEPLOY</h2>
           <button class="btn" id="l-create">CREATE ROOM</button>
@@ -37,16 +41,17 @@ export class Lobby {
           <div class="rooms" id="l-rooms"><div class="empty">No open rooms.</div></div>
         </section>
         <section class="panel">
-          <h2>ROOM <em id="l-roomcode">-----</em></h2>
+          <h2>ROOM <span class="sub">NODE.JS SESSION SERVER</span> <em id="l-roomcode">-----</em></h2>
           <div class="roster" id="l-roster"><div class="empty">Not in a room. Create one, join by code, or quick deploy.</div></div>
           <button class="btn primary big" id="l-deploy" disabled>DEPLOY</button>
           <button class="btn ghost" id="l-leave" disabled>LEAVE ROOM</button>
+          <div class="hint">REAL-TIME MULTIPLAYER · WEBSOCKET SYNCHRONIZATION OF MOVEMENT AND SHOTS</div>
           <div class="hint">WASD MOVE · SHIFT SPRINT · C CROUCH · LMB FIRE · RMB AIM<br />R RELOAD · F FLASHLIGHT · E SECURE HOSTAGE · ESC RELEASE MOUSE</div>
         </section>
         <section class="panel">
           <h2>LEADERBOARD <span class="sub">LIVE FROM DB</span></h2>
           <table><thead><tr><th>#</th><th>CALLSIGN</th><th>K</th><th>D</th><th>K/D</th><th>ACC</th><th>W</th><th>RESCUES</th></tr></thead><tbody id="l-board"></tbody></table>
-          <h2>RECENT MATCHES</h2>
+          <h2>RECENT MATCHES <span class="sub">SAVED IN SQLITE</span></h2>
           <div class="matches" id="l-matches"><div class="empty">No matches yet.</div></div>
         </section>
       </div>`;
@@ -56,30 +61,40 @@ export class Lobby {
         this.onGesture();
         fn();
       });
-    click('connect', () => {
-      const name = (this.el.name as HTMLInputElement).value.trim();
-      if (!/^[A-Za-z0-9_-]{2,16}$/.test(name)) {
-        this.setError('Callsign: 2-16 characters (letters, digits, _ or -).');
-        return;
-      }
-      this.setError('');
-      this.onConnect(name);
+    click('connect', () => { this.ensureOnline(); });
+    click('play', () => {
+      this.onPlay();
+      this.whenOnline(() => {
+        if (this.room) {
+          if (this.room.hostId === this.net.pid && this.room.status === 'lobby') this.net.send({ t: 'lobby_start' });
+          else this.setError('Waiting for the room host to deploy. You can leave this room to start your own match.');
+          return;
+        }
+        // Create a fresh room so a single click always starts a match.
+        this.pendingQuick = true;
+        this.pendingSince = Date.now();
+        this.net.send({ t: 'lobby_create' });
+      });
     });
+        this.el.name!.addEventListener('input', () => this.refreshButtons());
     this.el.name!.addEventListener('keydown', (e) => {
       if ((e as KeyboardEvent).key === 'Enter') this.el.connect!.click();
     });
-    click('create', () => this.net.send({ t: 'lobby_create' }));
+    click('create', () => this.whenOnline(() => this.net.send({ t: 'lobby_create' })));
     click('join', () => {
       const code = (this.el.code as HTMLInputElement).value.trim().toUpperCase();
       if (code.length !== 5) {
         this.setError('Room codes are 5 characters.');
         return;
       }
-      this.net.send({ t: 'lobby_join', code });
+      this.whenOnline(() => this.net.send({ t: 'lobby_join', code }));
     });
     click('quick', () => {
-      this.pendingQuick = true;
-      this.net.send({ t: 'lobby_quickjoin' });
+      this.whenOnline(() => {
+        this.pendingQuick = true;
+        this.pendingSince = Date.now();
+        this.net.send({ t: 'lobby_quickjoin' });
+      });
     });
     click('deploy', () => this.net.send({ t: 'lobby_start' }));
     click('leave', () => this.net.send({ t: 'lobby_leave' }));
@@ -87,13 +102,50 @@ export class Lobby {
       const code = (e.target as HTMLElement).closest<HTMLElement>('.room')?.dataset.code;
       if (code) {
         this.onGesture();
-        this.net.send({ t: 'lobby_join', code });
+        this.whenOnline(() => this.net.send({ t: 'lobby_join', code }));
       }
     });
     this.refreshButtons();
   }
 
+  private whenOnline(action: () => void): void {
+    if (this.ensureOnline()) action();
+    else this.queued = this.connecting ? action : null;
+  }
+
+  private connecting = false;
+
+  private ensureOnline(): boolean {
+    const input = this.el.name as HTMLInputElement;
+    let name = input.value.trim();
+    if (!name) {
+      name = this.defaultName || 'VIPER-' + Math.floor(100 + Math.random() * 900);
+      input.value = name;
+    }
+    if (!/^[A-Za-z0-9_-]{2,16}$/.test(name)) {
+      this.setError('Callsign: 2-16 characters (letters, digits, _ or -).');
+      return false;
+    }
+    this.setError('');
+    if (this.online && this.net.ready && this.net.username === name) return true;
+    if (this.online && this.room) {
+      input.value = this.net.username;
+      this.setError('Leave your room before changing your callsign.');
+      return false;
+    }
+    if (!(this.connecting && this.net.username === name)) this.onConnect(name);
+    return false;
+  }
+
+  defaultName = '';
+
   show(v: boolean): void {
+    if (v && this.timers.length) {
+      void this.refreshBoard();
+      this.net.send({ t: 'lobby_list' });
+      this.root.classList.remove('hidden');
+      return;
+    }
     this.root.classList.toggle('hidden', !v);
     if (v) {
       void this.refreshBoard();
@@ -111,14 +163,29 @@ export class Lobby {
 
   setStatus(s: 'connecting' | 'online' | 'offline'): void {
     this.online = s === 'online';
+    this.connecting = s === 'connecting';
+    if (this.online) {
+      this.setError('');
+    }
     this.el.conn!.textContent = s === 'online' ? `ONLINE · ${this.net.username.toUpperCase()}` : s.toUpperCase();
     this.el.conn!.className = `conn ${s}`;
     this.refreshButtons();
+    if (this.online && this.queued) {
+      const action = this.queued;
+      this.queued = null;
+      // Send after the welcome handler finishes any URL-based room setup.
+      queueMicrotask(() => { if (this.net.ready) action(); });
+    }
   }
 
   setProfile(username: string, st: PlayerStats): void {
     this.el.profile!.classList.remove('hidden');
     this.el.profile!.innerHTML = `OPERATOR <b>${esc(username.toUpperCase())}</b><br/>KILLS <b>${st.kills}</b> · DEATHS <b>${st.deaths}</b> · ACC <b>${Math.round(st.accuracy * 100)}%</b><br/>MATCHES <b>${st.matches_played}</b> · WINS <b>${st.wins}</b> · RESCUES <b>${st.hostages_rescued}</b>`;
+  }
+
+  cancelPendingPlay(): void {
+    this.pendingQuick = false;
+    this.pendingSince = 0;
   }
 
   setError(msg: string): void {
@@ -128,9 +195,10 @@ export class Lobby {
   private refreshButtons(): void {
     const inRoom = this.room !== null;
     const isHost = inRoom && this.room!.hostId === this.net.pid;
-    (this.el.connect as HTMLButtonElement).disabled = this.online;
-    (this.el.connect as HTMLButtonElement).textContent = this.online ? 'CONNECTED' : 'CONNECT';
-    for (const id of ['create', 'join', 'quick']) (this.el[id] as HTMLButtonElement).disabled = !this.online || inRoom;
+    (this.el.connect as HTMLButtonElement).disabled = this.connecting || (this.online && inRoom);
+    (this.el.connect as HTMLButtonElement).textContent = this.connecting ? 'CONNECTING…' : this.online ? ((this.el.name as HTMLInputElement).value.trim() === this.net.username ? 'CONNECTED' : 'UPDATE CALLSIGN') : 'CONNECT';
+    (this.el.play as HTMLButtonElement).disabled = inRoom && this.room!.status !== 'lobby';
+    for (const id of ['create', 'join', 'quick']) (this.el[id] as HTMLButtonElement).disabled = inRoom;
     (this.el.deploy as HTMLButtonElement).disabled = !(isHost && this.room!.status === 'lobby');
     (this.el.leave as HTMLButtonElement).disabled = !inRoom;
   }
@@ -148,6 +216,11 @@ export class Lobby {
     this.refreshButtons();
     if (this.pendingQuick) {
       this.pendingQuick = false;
+      if (this.pendingSince && Date.now() - this.pendingSince > 15000) {
+        this.pendingSince = 0;
+        return;
+      }
+      this.pendingSince = 0;
       if (m.hostId === this.net.pid && m.status === 'lobby') this.net.send({ t: 'lobby_start' });
     }
   }

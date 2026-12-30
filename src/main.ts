@@ -15,7 +15,9 @@ const $ = <T extends HTMLElement>(id: string): T => document.getElementById(id) 
 const esc = (s: string): string => s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
 
 const canvas = $<HTMLCanvasElement>('view');
-const net = new NetClient(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws`);
+const socketUrl = new URL('/ws', location.href);
+socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+const net = new NetClient(socketUrl.toString());
 const input = new Input(canvas, params.get('nolock') === '1');
 const audio = new GameAudio();
 const hud = new Hud($('hud'));
@@ -38,6 +40,26 @@ let autoCreatePending = false;
 
 lobby.onGesture = () => audio.resume();
 lobby.onConnect = (name) => net.connect(name);
+lobby.onPlay = () => {
+  // Safari requires pointer lock to be requested during the user's click.
+  input.lock();
+};
+net.onError = (message) => {
+  lobby.setError(message);
+  if (game.mode === 'lobby') input.unlock();
+};
+net.on('lobby_left', () => {
+  lobby.clearRoom();
+  game.roomCode = '-----';
+  game.opCount = 1;
+  touch?.setRunning(false);
+  input.unlock();
+  resultsEl.classList.add('hidden');
+  pauseEl.classList.add('hidden');
+  hud.show(false);
+  lobby.show(true);
+  game.toLobby();
+});
 document.addEventListener('pointerdown', () => audio.resume());
 document.addEventListener('keydown', () => audio.resume());
 
@@ -56,7 +78,7 @@ net.onStatus = (s) => {
 
 net.on('welcome', (m) => {
   lobby.setCallsign(m.username);
-  localStorage.setItem('breachcam.callsign', m.username);
+  try { sessionStorage.setItem('breachcam.callsign', m.username); } catch { /* storage may be blocked */ }
   lobby.setProfile(m.username, m.stats);
   void lobby.refreshBoard();
   if (autoJoinPending && autoRoom) net.send({ t: 'lobby_join', code: autoRoom });
@@ -65,6 +87,8 @@ net.on('welcome', (m) => {
 
 net.on('error', (m) => {
   lobby.setError(m.message);
+  lobby.cancelPendingPlay();
+  if (game.mode === 'lobby') input.unlock();
   if (m.code === 'ROOM_NOT_FOUND' && autoJoinPending && autoRoom) {
     // the requested room does not exist yet: create it with exactly that code
     autoJoinPending = false;
@@ -110,6 +134,10 @@ net.on('match_start', () => {
   lobby.show(false);
   hud.show(true);
   input.lock();
+  // If the browser refused pointer lock, offer an explicit click to resume.
+  window.setTimeout(() => {
+    if (game.mode === 'match' && !input.isTouch && !input.locked) pauseEl.classList.remove('hidden');
+  }, 500);
 });
 
 net.on('match_end', (m) => {
@@ -156,14 +184,22 @@ canvas.addEventListener('click', () => {
   if (game.mode === 'match' || game.mode === 'countdown') input.lock();
 });
 
-const saved = localStorage.getItem('breachcam.callsign');
-if (saved && !autoName) lobby.setCallsign(saved);
+const validName = (name: string | null): name is string => !!name && /^[A-Za-z0-9_-]{2,16}$/.test(name);
+let saved: string | null = null;
+try { saved = sessionStorage.getItem('breachcam.callsign'); } catch { /* storage may be blocked */ }
+const generatedName = 'VIPER-' + Math.floor(100 + Math.random() * 900);
+const initialName = validName(autoName) ? autoName : validName(saved) ? saved : generatedName;
+lobby.defaultName = initialName;
+lobby.setCallsign(initialName);
+try { sessionStorage.setItem('breachcam.callsign', initialName); } catch { /* storage may be blocked */ }
+lobby.show(true);
+net.connect(initialName);
 
-if (autoName || autoRoom || wantAuto) {
-  const name = autoName && /^[A-Za-z0-9_-]{2,16}$/.test(autoName) ? autoName : `OP${Math.floor(Math.random() * 900 + 100)}`;
-  lobby.setCallsign(name);
-  net.connect(name);
-}
+window.addEventListener('online', () => net.ensureConnected());
+window.addEventListener('pageshow', () => net.ensureConnected());
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) net.ensureConnected();
+});
 
 if (params.get('debug') === '1') (window as unknown as Record<string, unknown>).__breachcam = { game, net, input, hud, lobby };
 

@@ -10,6 +10,14 @@ export class GameAudio {
 
   /** Must be called from a user gesture at least once. */
   resume(): void {
+    try {
+      this.resumeContext();
+    } catch {
+      // Continue without audio if initialization fails.
+    }
+  }
+
+  private resumeContext(): void {
     if (!this.ctx) {
       const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       if (!AC) return;
@@ -23,7 +31,10 @@ export class GameAudio {
       for (let i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
       this.startAmbience();
     }
-    if (this.ctx.state === 'suspended') void this.ctx.resume();
+    if (this.ctx.state === 'suspended' || (this.ctx.state as string) === 'interrupted') {
+      // Audio is optional: keep the game running if the browser cannot start an audio device.
+      void this.ctx.resume().catch(() => {});
+    }
   }
 
   setMuted(m: boolean): void {

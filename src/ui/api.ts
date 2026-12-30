@@ -46,7 +46,7 @@ async function get<T>(url: string): Promise<T | null> {
 }
 
 export const fetchLeaderboard = async (limit = 10): Promise<LeaderboardRow[]> =>
-  (await get<{ leaderboard: LeaderboardRow[] }>(`/api/leaderboard?limit=${limit}`))?.leaderboard ?? [];
+  (await get<{ leaderboard: LeaderboardRow[] }>(`/api/leaderboard?limit=${limit}&min_matches=1`))?.leaderboard ?? [];
 export const fetchMatches = async (limit = 6): Promise<MatchInfo[]> =>
   (await get<{ matches: MatchInfo[] }>(`/api/matches?limit=${limit}&status=ended`))?.matches ?? [];
 export const fetchPlayer = async (username: string): Promise<PlayerInfo | null> => get<PlayerInfo>(`/api/players/${encodeURIComponent(username)}`);

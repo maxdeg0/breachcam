@@ -176,6 +176,9 @@ export class WsServer {
       return;
     }
     const p = c.player;
+    if (p && (m.t === 'lobby_create' || m.t === 'lobby_join' || m.t === 'lobby_leave' || m.t === 'lobby_start' || m.t === 'lobby_quickjoin' || m.t === 'lobby_return')) {
+      console.log('[session] ' + new Date().toISOString() + ' ' + p.username + ' ' + m.t + (p.roomCode ? ' room=' + p.roomCode : ''));
+    }
     switch (m.t) {
       case 'hello':
         this.sendRaw(c, { t: 'error', code: 'ALREADY_IDENTIFIED', message: 'Already identified.' });
@@ -196,6 +199,8 @@ export class WsServer {
         break;
       case 'lobby_leave':
         this.lobbies.leave(p);
+        this.sendRaw(c, { t: 'lobby_left' });
+        this.sendRaw(c, { t: 'lobby_list', lobbies: this.lobbies.lobbyInfo() });
         break;
       case 'lobby_start': {
         const err = this.lobbies.start(p);

@@ -18,6 +18,11 @@ export class NetClient {
   private stopped = false;
   private bestRtt = Infinity;
   private pingTimer: number | null = null;
+  private retryTimer: number | null = null;
+  private timeoutTimer: number | null = null;
+  private generation = 0;
+  ready = false;
+  onError: (message: string) => void = () => {};
 
   constructor(private readonly url: string) {}
 
@@ -28,23 +33,84 @@ export class NetClient {
   }
 
   connect(username: string): void {
+    this.disconnectSocket();
     this.username = username;
     this.stopped = false;
+    this.retry = 0;
     this.open();
   }
 
+  private disconnectSocket(): void {
+    this.generation++;
+    if (this.retryTimer !== null) window.clearTimeout(this.retryTimer);
+    if (this.timeoutTimer !== null) window.clearTimeout(this.timeoutTimer);
+    if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+    this.retryTimer = null;
+    this.timeoutTimer = null;
+    this.pingTimer = null;
+    const old = this.ws;
+    this.ws = null;
+    this.connected = false;
+    this.ready = false;
+    if (old) {
+      old.onopen = null;
+      old.onmessage = null;
+      old.onerror = null;
+      old.onclose = null;
+      try { old.close(); } catch { /* already closed */ }
+    }
+  }
+
+  ensureConnected(): void {
+    if (this.stopped || !this.username) return;
+    if (!this.ws || this.ws.readyState === WebSocket.CLOSED || this.ws.readyState === WebSocket.CLOSING) {
+      this.connect(this.username);
+    }
+  }
+
   private open(): void {
+    const generation = this.generation;
     this.onStatus('connecting');
-    const ws = new WebSocket(this.url);
+    let ws: WebSocket;
+    try {
+      ws = new WebSocket(this.url);
+    } catch {
+      this.scheduleRetry('Could not open a connection to the game server.');
+      return;
+    }
     this.ws = ws;
+    let ended = false;
+    const failed = (code?: number): void => {
+      if (ended || generation !== this.generation || this.ws !== ws) return;
+      ended = true;
+      if (this.timeoutTimer !== null) window.clearTimeout(this.timeoutTimer);
+      if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
+      this.timeoutTimer = null;
+      this.pingTimer = null;
+      this.ws = null;
+      this.connected = false;
+      this.ready = false;
+      ws.onopen = null; ws.onmessage = null; ws.onerror = null; ws.onclose = null;
+      try { ws.close(); } catch { /* already closed */ }
+      if (code === 4003) {
+        this.stopped = true;
+        this.onStatus('offline');
+        this.onError('This callsign connected in another tab. Choose another callsign and click CONNECT.');
+        return;
+      }
+      if (!this.stopped) this.scheduleRetry('Connection to the game server failed or was lost.');
+      else this.onStatus('offline');
+    };
+    this.timeoutTimer = window.setTimeout(() => failed(), 10000);
     ws.onopen = () => {
+      if (generation !== this.generation || ended) return;
       this.connected = true;
-      this.retry = 0;
       this.bestRtt = Infinity;
       this.send({ t: 'hello', username: this.username });
       this.pingTimer = window.setInterval(() => this.send({ t: 'ping', ts: performance.now() }), 2000);
     };
     ws.onmessage = (ev) => {
+      if (generation !== this.generation || ended) return;
       let msg: ServerMsg;
       try {
         msg = JSON.parse(String(ev.data)) as ServerMsg;
@@ -54,6 +120,10 @@ export class NetClient {
       if (msg.t === 'welcome') {
         this.pid = msg.pid;
         this.username = msg.username;
+        this.ready = true;
+        this.retry = 0;
+        if (this.timeoutTimer !== null) window.clearTimeout(this.timeoutTimer);
+        this.timeoutTimer = null;
         this.onStatus('online');
       } else if (msg.t === 'pong') {
         this.rtt = performance.now() - msg.ts;
@@ -64,19 +134,18 @@ export class NetClient {
       }
       this.handlers.get(msg.t)?.forEach((fn) => fn(msg));
     };
-    ws.onclose = () => {
-      this.connected = false;
-      if (this.pingTimer !== null) window.clearInterval(this.pingTimer);
-      this.pingTimer = null;
-      this.onStatus('offline');
-      if (!this.stopped) {
-        const delay = Math.min(10000, 1000 * 2 ** this.retry++);
-        window.setTimeout(() => {
-          if (!this.stopped) this.open();
-        }, delay);
-      }
-    };
-    ws.onerror = () => ws.close();
+    ws.onclose = (ev) => failed(ev.code);
+    ws.onerror = () => failed();
+  }
+
+  private scheduleRetry(message: string): void {
+    const delay = Math.min(10000, 1000 * 2 ** this.retry++);
+    this.onStatus('offline');
+    this.onError(message + ' Retrying in ' + Math.ceil(delay / 1000) + 's. Click CONNECT or PLAY NOW to retry immediately.');
+    this.retryTimer = window.setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.stopped) this.open();
+    }, delay);
   }
 
   send(msg: ClientMsg): void {
@@ -85,7 +154,7 @@ export class NetClient {
 
   close(): void {
     this.stopped = true;
-    this.ws?.close();
+    this.disconnectSocket();
   }
 }
 

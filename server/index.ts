@@ -23,7 +23,11 @@ ws = new WsServer(httpServer, repo, lobbies);
 
 app.use('/api', createApi(repo, lobbies, () => ws.online));
 if (fs.existsSync(CONFIG.clientDir)) {
-  app.use(express.static(CONFIG.clientDir));
+  app.use(express.static(CONFIG.clientDir, {
+    setHeaders(res, file) {
+      if (file.endsWith('.html')) res.setHeader('Cache-Control', 'no-store');
+    },
+  }));
   app.use((req, res, next) => {
     if (req.method === 'GET' && !req.path.startsWith('/api')) res.sendFile(path.join(CONFIG.clientDir, 'index.html'));
     else next();

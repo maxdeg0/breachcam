@@ -67,6 +67,7 @@ export type ServerMsg =
   | { t: 'error'; code: string; message: string }
   | { t: 'lobby_state'; code: string; hostId: number; status: RoomStatus; map: string; countdown: number; players: LobbyPlayer[] }
   | { t: 'lobby_list'; lobbies: LobbyInfo[] }
+  | { t: 'lobby_left' }
   | {
       t: 'match_start';
       matchId: number;
