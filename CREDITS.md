@@ -12,7 +12,7 @@ Every music, ambience and sound-effect file is an original work generated for th
 
 | Files | Content |
 |---|---|
-| `music_menu.mp3`, `music_combat.mp3` | menu theme and gameplay theme (seamless loops) |
+| `music_menu.mp3`, `music_combat.mp3`, `music_combat_intense.mp3` | tense menu/lobby theme, calm exploration combat bed, and dynamic intense firefight layer (original NumPy/SciPy procedural seamless loops via `scripts/make_audio.py` and `scripts/make_combat_intense.py`) |
 | `amb_safehouse.mp3`, `amb_warehouse.mp3`, `amb_compound.mp3` | looping map ambiences |
 | `rifle_1.mp3` … `rifle_3.mp3`, `rifle_enemy.mp3` | gunshots |
 | `magout.mp3`, `magin.mp3`, `bolt.mp3` | reload stages |

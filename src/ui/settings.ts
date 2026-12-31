@@ -13,6 +13,7 @@ export interface SettingsValues {
   music: number;
   sfx: number;
   muted: boolean;
+  musicMuted: boolean;
   quality: Quality;
 }
 
@@ -40,10 +41,11 @@ export class Settings {
   private readonly values: SettingsValues;
   private readonly syncers: ((v: SettingsValues) => void)[] = [];
   private readonly muteButtons: HTMLButtonElement[] = [];
+  private readonly musicMuteButtons: HTMLButtonElement[] = [];
 
   constructor(private readonly audio: GameAudio) {
     const a = audio.getVolumes();
-    this.values = { sensitivity: 1, master: a.master, music: a.music, sfx: a.sfx, muted: a.muted, quality: 'high' };
+    this.values = { sensitivity: 1, master: a.master, music: a.music, sfx: a.sfx, muted: a.muted, musicMuted: !!a.musicMuted, quality: 'high' };
     try {
       const raw = window.localStorage.getItem(KEY);
       if (raw) {
@@ -53,12 +55,13 @@ export class Settings {
         if (typeof s.music === 'number' && Number.isFinite(s.music)) this.values.music = clamp(s.music, 0, 1);
         if (typeof s.sfx === 'number' && Number.isFinite(s.sfx)) this.values.sfx = clamp(s.sfx, 0, 1);
         if (typeof s.muted === 'boolean') this.values.muted = s.muted;
+        if (typeof s.musicMuted === 'boolean') this.values.musicMuted = s.musicMuted;
         if (s.quality && (QUALITIES as string[]).includes(s.quality)) this.values.quality = s.quality;
       }
     } catch {
       /* storage may be blocked: defaults */
     }
-    audio.setVolumes({ master: this.values.master, music: this.values.music, sfx: this.values.sfx, muted: this.values.muted });
+    audio.setVolumes({ master: this.values.master, music: this.values.music, sfx: this.values.sfx, muted: this.values.muted, musicMuted: this.values.musicMuted });
   }
 
   get(): SettingsValues {
@@ -72,13 +75,14 @@ export class Settings {
     if (typeof patch.music === 'number' && Number.isFinite(patch.music)) v.music = clamp(patch.music, 0, 1);
     if (typeof patch.sfx === 'number' && Number.isFinite(patch.sfx)) v.sfx = clamp(patch.sfx, 0, 1);
     if (typeof patch.muted === 'boolean') v.muted = patch.muted;
+    if (typeof patch.musicMuted === 'boolean') v.musicMuted = patch.musicMuted;
     if (patch.quality && (QUALITIES as string[]).includes(patch.quality)) v.quality = patch.quality;
     try {
       window.localStorage.setItem(KEY, JSON.stringify(v));
     } catch {
       /* storage may be blocked */
     }
-    this.audio.setVolumes({ master: v.master, music: v.music, sfx: v.sfx, muted: v.muted });
+    this.audio.setVolumes({ master: v.master, music: v.music, sfx: v.sfx, muted: v.muted, musicMuted: v.musicMuted });
     this.sync();
     this.onChange(this.get());
   }
@@ -98,6 +102,7 @@ export class Settings {
           ${slider('master', 'MASTER', 0, 100, 1)}
           ${slider('music', 'MUSIC', 0, 100, 1)}
           ${slider('sfx', 'SFX', 0, 100, 1)}
+          <button type="button" class="btn ghost set-music-mute" aria-pressed="false"></button>
           <button type="button" class="btn ghost set-mute" aria-pressed="false"></button>
         </section>
         <section class="set-sec">
@@ -144,6 +149,9 @@ export class Settings {
     this.syncers.push((v) => {
       for (const radio of host.querySelectorAll<HTMLInputElement>(`input[name="${prefix}-quality"]`)) radio.checked = radio.value === v.quality;
     });
+    const musicMute = q<HTMLButtonElement>('.set-music-mute');
+    musicMute.addEventListener('click', () => this.toggleMusicMute());
+    this.musicMuteButtons.push(musicMute);
     const mute = q<HTMLButtonElement>('.set-mute');
     mute.addEventListener('click', () => this.toggleMute());
     this.muteButtons.push(mute);
@@ -162,9 +170,18 @@ export class Settings {
     this.set({ muted: !this.values.muted });
   }
 
+  private toggleMusicMute(): void {
+    this.audio.ui('toggle');
+    this.set({ musicMuted: !this.values.musicMuted });
+  }
+
   private sync(): void {
     const v = this.values;
     for (const fn of this.syncers) fn(v);
+    for (const b of this.musicMuteButtons) {
+      b.setAttribute('aria-pressed', String(v.musicMuted));
+      b.innerHTML = `${v.musicMuted ? ICON.mute : ICON.sound}<span>${v.musicMuted ? 'UNMUTE MUSIC' : 'MUTE MUSIC'}</span>`;
+    }
     for (const b of this.muteButtons) {
       const wide = b.classList.contains('set-mute');
       b.setAttribute('aria-pressed', String(v.muted));

@@ -1,6 +1,6 @@
 // Audio file inventory shared by the client manifest and the tests (pure data, no Web Audio).
 
-export const LOOP_KEYS = ['music_menu', 'music_combat', 'amb_safehouse', 'amb_warehouse', 'amb_compound'] as const;
+export const LOOP_KEYS = ['music_menu', 'music_combat', 'music_combat_intense', 'amb_safehouse', 'amb_warehouse', 'amb_compound'] as const;
 export type LoopKey = (typeof LOOP_KEYS)[number];
 
 export const STEP_SURFACES = ['wood', 'concrete', 'metal', 'gravel'] as const;

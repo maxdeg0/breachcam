@@ -19,6 +19,8 @@ export interface AudioVolumes {
   /** 0..1 (also scales the radio voice) */
   sfx: number;
   muted: boolean;
+  /** Mute music only while keeping SFX/ambience audible. */
+  musicMuted?: boolean;
 }
 
 export interface RadioEvent {
@@ -81,6 +83,9 @@ export class GameAudio {
   private master!: GainNode;
   private comp!: DynamicsCompressorNode;
   private musicBus!: GainNode;
+  private musicFilter!: BiquadFilterNode;
+  private combatHeat = 0;
+  private combatTimer = 0;
   private ambBus!: GainNode;
   private duck!: GainNode;
   private sfxBus!: GainNode;
@@ -101,7 +106,7 @@ export class GameAudio {
   private radioToken = 0;
   private radioVoice: { src: AudioBufferSourceNode | null; gain: GainNode | null; timer: number } | null = null;
   private lastRadio = { key: '', at: 0 };
-  private vols: AudioVolumes = { master: 0.9, music: 0.7, sfx: 0.85, muted: false };
+  private vols: AudioVolumes = { master: 0.9, music: 0.7, sfx: 0.85, muted: false, musicMuted: false };
   private scene: SceneId = 'menu';
   private profile: SceneProfile = profileFor('menu');
   private reverbId: ReverbId = 'none';
@@ -198,11 +203,18 @@ export class GameAudio {
     this.master.connect(comp).connect(this.outAnalyser).connect(ctx.destination);
 
     this.musicBus = ctx.createGain();
-    this.musicBus.gain.value = this.vols.music;
+    this.musicBus.gain.value = this.vols.musicMuted ? 0 : this.vols.music;
+    this.musicFilter = ctx.createBiquadFilter();
+    this.musicFilter.type = 'lowpass';
+    this.musicFilter.frequency.value = 20000;
+    this.musicFilter.Q.value = 0.7;
     this.musicAnalyser = ctx.createAnalyser();
     this.musicAnalyser.fftSize = 2048;
     this.duck = ctx.createGain();
-    this.musicBus.connect(this.musicAnalyser).connect(this.duck).connect(this.master);
+    this.musicBus.connect(this.musicFilter).connect(this.musicAnalyser).connect(this.duck).connect(this.master);
+    if (!this.combatTimer) {
+      this.combatTimer = window.setInterval(() => this.decayCombat(), 250);
+    }
     this.ambBus = ctx.createGain();
     this.ambBus.gain.value = this.vols.music;
     this.ambBus.connect(this.duck);
@@ -285,6 +297,7 @@ export class GameAudio {
       if (typeof v.music === 'number' && Number.isFinite(v.music)) this.vols.music = clamp01(v.music);
       if (typeof v.sfx === 'number' && Number.isFinite(v.sfx)) this.vols.sfx = clamp01(v.sfx);
       if (typeof v.muted === 'boolean') this.vols.muted = v.muted;
+      if (typeof v.musicMuted === 'boolean') this.vols.musicMuted = v.musicMuted;
     } catch {
       /* storage may be blocked */
     }
@@ -300,13 +313,14 @@ export class GameAudio {
     if (typeof v.music === 'number' && Number.isFinite(v.music)) this.vols.music = clamp01(v.music);
     if (typeof v.sfx === 'number' && Number.isFinite(v.sfx)) this.vols.sfx = clamp01(v.sfx);
     if (typeof v.muted === 'boolean') this.vols.muted = v.muted;
+    if (typeof v.musicMuted === 'boolean') this.vols.musicMuted = v.musicMuted;
     try {
       window.localStorage.setItem(STORE_KEY, JSON.stringify(this.vols));
     } catch {
       /* storage may be blocked */
     }
     if (this.ctx) {
-      this.fade(this.musicBus.gain, this.vols.music, 0.08);
+      this.fade(this.musicBus.gain, this.vols.musicMuted ? 0 : this.vols.music, 0.08);
       this.fade(this.ambBus.gain, this.vols.music, 0.08);
       this.fade(this.sfxBus.gain, this.vols.sfx, 0.08);
       this.fade(this.master.gain, this.vols.muted ? 0 : this.vols.master, 0.08);
@@ -363,22 +377,63 @@ export class GameAudio {
 
   private loopLevel(key: string): number {
     const p = this.profile;
-    if (key === p.music) return p.musicGain;
+    if (p.music === 'music_combat') {
+      if (key === 'music_combat') return p.musicGain * (1 - 0.52 * this.combatHeat);
+      if (key === 'music_combat_intense') return p.musicGain * 1.25 * this.combatHeat;
+    } else if (key === p.music) {
+      return p.musicGain;
+    }
     if (key === p.ambience) return p.ambienceGain;
     return 0;
   }
 
+  /** Raise dynamic combat music intensity during active firefights. */
+  spikeCombat(amount = 0.35): void {
+    if (this.profile.music !== 'music_combat') return;
+    this.combatHeat = clamp01(this.combatHeat + amount);
+    this.updateCombatMix(0.45);
+  }
+
+  private decayCombat(): void {
+    if (this.profile.music !== 'music_combat') {
+      if (this.combatHeat > 0) {
+        this.combatHeat = 0;
+        this.updateCombatMix(0.8);
+      }
+      return;
+    }
+    if (this.combatHeat <= 0) return;
+    this.combatHeat = Math.max(0, this.combatHeat - 0.032);
+    this.updateCombatMix(0.9);
+  }
+
+  private updateCombatMix(fadeSec: number): void {
+    if (!this.ctx) return;
+    const isCombat = this.profile.music === 'music_combat';
+    const targetFreq = isCombat ? 1800 + 18200 * this.combatHeat : 20000;
+    this.fade(this.musicFilter.frequency, targetFreq, fadeSec);
+    for (const key of ['music_combat', 'music_combat_intense'] as const) {
+      const loop = this.loops.get(key);
+      if (loop) this.fade(loop.gain.gain, this.loopLevel(key), fadeSec);
+    }
+  }
+
   private applyScene(): void {
     if (!this.ctx) return;
+    const isCombat = this.profile.music === 'music_combat';
+    if (!isCombat) this.combatHeat = 0;
     for (const key of LOOP_KEYS) {
       const want = this.loopLevel(key);
-      if (want > 0 && !this.buffers.has(key)) void this.load(key);
+      const keepLoaded = want > 0 || (isCombat && key === 'music_combat_intense');
+      if (keepLoaded && !this.buffers.has(key)) void this.load(key);
+      else if (keepLoaded && !this.loops.has(key)) this.startLoop(key);
       const loop = this.loops.get(key);
       if (loop) {
-        this.fade(loop.gain.gain, want, want > 0 ? 2.4 : 1.8);
-        if (want === 0) this.stopLoopLater(key);
+        this.fade(loop.gain.gain, want, want > 0 ? 1.8 : 1.4);
+        if (!keepLoaded) this.stopLoopLater(key);
       }
     }
+    this.updateCombatMix(1.2);
     this.applyReverb();
   }
 
@@ -853,11 +908,13 @@ export class GameAudio {
 
   /** Rifle shot. Own shots are full-bodied; others are positioned and distance-filtered. */
   shot(own: boolean, x?: number, z?: number): void {
+    this.spikeCombat(own ? 0.42 : 0.25);
     if (own) this.gunshot(this.rifleKey(false), 0.9, 0.6);
     else this.gunshot(this.rifleKey(false), 0.85, 0.7, x, z, 16);
   }
 
   enemyShot(x: number, z: number): void {
+    this.spikeCombat(0.32);
     this.gunshot('rifle_enemy', 0.8, 0.7, x, z, 14);
   }
 
@@ -924,6 +981,7 @@ export class GameAudio {
 
   /** Hit confirmation. `kill` and `headshot` add the kill / headshot layers. */
   hit(kill = false, headshot = false): void {
+    this.spikeCombat(kill ? 0.5 : 0.3);
     const b = this.sfxBus;
     if (headshot) {
       this.tone(b, 0.16, 0.16, 2100, 2050, 'sine');
@@ -942,6 +1000,7 @@ export class GameAudio {
 
   /** The local player took damage. */
   damage(): void {
+    this.spikeCombat(0.45);
     const b = this.sfxBus;
     this.burst(b, 0.55, 0.13, 'lowpass', 520, 110, 1);
     this.tone(b, 0.34, 0.17, 115, 58);
@@ -1164,6 +1223,7 @@ export class GameAudio {
       reverb: this.reverbId,
       loops,
       musicRms: ctx ? this.rms(this.musicAnalyser) : 0,
+      combatHeat: Number(this.combatHeat.toFixed(3)),
       outRms: ctx ? this.rms(this.outAnalyser) : 0,
       duck: ctx ? Number(this.duck.gain.value.toFixed(3)) : 1,
       voices: this.voices.size,
